@@ -9,11 +9,12 @@ import { createWalker, makePops, WALK_SEQ } from '../walker.js';
 import { drinkSprite, pastrySprite, platedPastry, drawAt, bubble, checkMark } from '../cafe-art.js';
 import {
   FW, FH, CT, CUST_Y, TIP_Y, WORK_Y, BENCH_Y, SPOTS_BY_STAGE, TALK_X0, TALK_X1, STN_Y, MON, MON_COLS, MAC, GROUPS, WAND, GRIND, MANO,
-  DISK_X, TE_X, KAKAO_X, GRADDE_X, KANEL_X, KONST_X, SYRUP_X, RADIO, CRATES, BUCKET, RACK, clamp,
+  DISK_X, TE_X, KAKAO_X, GRADDE_X, KANEL_X, KONST_X, SYRUP_X, RADIO, CRATES, BUCKET, RACK, OVEN_X, GRILL_X, ICE, clamp,
   paintLayers, needle, drawPitcher, glyphCtx, NOTE,
 } from '../cafe-room.js';
-import { ING, GROUPS as CGROUPS, PASTRIES, DAY_SECONDS, OPEN_H, CLOSE_H, recipeKey, needsOf } from '../data.js';
-import { stageOf as stageInfo, endDay, seedRng, pastriesHere } from '../state.js';
+import { ING, GROUPS as CGROUPS, PASTRIES, PASTRY, TRAY, CAKE_SLICES, DAY_SECONDS, OPEN_H, CLOSE_H, recipeKey, needsOf } from '../data.js';
+import { stageOf as stageInfo, endDay, seedRng, pastriesHere, hasEq, pastryOk } from '../state.js';
+import { drawOvenLive, drawGrillLive, drawIceLive, trayCanvas } from '../utrustning-art.js';
 import { starsFor } from '../taste.js';
 import { drawHud, hudButtons, hudClick } from '../hud.js';
 import { owns } from '../kop.js';
@@ -35,7 +36,10 @@ const SAY = {
   ko: ['Lång kö...', 'Mmm, kaffe', 'Vad ska jag ta?'],
   seg: ['Seg kö...', 'Kom igen!', 'Hallå?'],
 };
-const DUR = { mala: 0.8, brygg: 1.2, anga: 1.0, konst: 0.9, kakao: 0.6, te: 0.7, sirap: 0.5, gradde: 0.6, kanel: 0.45, disk: 0.5, monter: 0.3 };
+const DUR = { mala: 0.8, brygg: 1.2, anga: 1.0, konst: 0.9, kakao: 0.6, te: 0.7, sirap: 0.5, gradde: 0.6, kanel: 0.45, disk: 0.5, monter: 0.3, ugn: 0.6, grill: 0.4, is: 0.6, rengor: 0.9 };
+// ugnen och grillen (sekunder): bakas/grillas, och så länge det får stå klart innan det bränns
+const BAKE = 14, BAKE_BURN = 18, GRILL = 6, GRILL_BURN = 12;
+const TOAST_I = PASTRIES.findIndex((p) => p.id === 'toast');
 
 export const BARISTA_LOOK = (() => {
   const L = makeLook(seedRng(5151));
@@ -62,8 +66,20 @@ export function makeDay(G) {
   const qx = (q) => QX[Math.min(q, QX.length - 1)];
   const QY = CUST_Y - 5;
   const inQueue = (k) => k.state === 'qwalk' || k.state === 'queue';
-  const pHere = pastriesHere(s).map((p) => PASTRIES.indexOf(p));     // monterns fack som används här
-  const L = paintLayers(stageN, s.menu, pastriesHere(s));
+  const eq = s.equip || {};
+  const mon = pastriesHere(s);                                        // bakverket i varje fack i montern
+  const pHere = mon.map((p) => PASTRIES.indexOf(p));                  // som index i PASTRIES
+  const colOf = (pi) => mon.indexOf(PASTRIES[pi]);                    // facket för ett bakverk (−1 = inte i montern)
+  const hasToast = !!eq.grill;
+  if (hasToast) pHere.push(TOAST_I);                                  // toast kan beställas fast den inte står i montern
+  // lagret som ett bakverk tas ur: toast = toastpaketet, resten = bitarna i montern
+  const stockId = (pi) => (PASTRIES[pi].src === 'grill' ? 'toastpaket' : PASTRIES[pi].id);
+  const board = [...mon, ...(hasToast ? [PASTRY.toast] : [])];
+  const L = paintLayers(stageN, s.menu, mon, eq, board);
+  // ugnen, grillen och plåten i händerna
+  const oven = { st: 'idle', t: 0, id: null, n: 0 }, grill = { st: 'idle', t: 0 };
+  let tray = null;                                                    // { id, n } – en plåt på väg till montern
+  const cakeIds = mon.filter((p) => p.src === 'konditor').map((p) => p.id);
   const walker = createWalker({ top: 116, bottom: 197, left: 8, right: 376, spawn: [200, 152], speed: 92 });
   const obstacles = [
     [CRATES.x - 2, CRATES.y - 12, CRATES.x + 24, CRATES.y + 1],
@@ -94,6 +110,7 @@ export function makeDay(G) {
   const R = makeReactions((tg, isText) => {
     if (tg === 'me') return [walker.px, walker.py - 37];
     if (tg === 'clerk') return clerk ? [clerk.w.px, clerk.w.py - 37] : null;
+    if (tg && tg.w) return [tg.w.px, tg.w.py - 37];                  // bagaren, konditorn, baristan
     if (!customers.includes(tg)) return null;
     if (tg.state === 'wait') return isText ? [tg.x, 32] : [tg.x + ((tg.pastry >= 0 ? 33 : 19) >> 1) + 8, 46];
     return [tg.x, tg.y - 37];
@@ -104,16 +121,19 @@ export function makeDay(G) {
     const R = {};
     for (const k of customers) if (k.state === 'walk' || k.state === 'wait') {
       if (!k.gotDrink) for (const id of needsOf(menu[k.wish])) R[id] = (R[id] || 0) + 1;
-      if (k.pastry >= 0 && !k.gotPastry) { const id = PASTRIES[k.pastry].id; R[id] = (R[id] || 0) + 1; }
+      if (k.pastry >= 0 && !k.gotPastry) { const id = stockId(k.pastry); R[id] = (R[id] || 0) + 1; }
     }
     return R;
   }
   const makeable = (d, R = {}) => needsOf(d).every((id) => stock[id] > (R[id] || 0));
+  // kostnaden räknas när något tas ur lagret (konditorns tårtor betalas när de görs)
+  const costOfId = (id) => (ING[id] ? ING[id].cost : PASTRY[id]?.src === 'konditor' ? 0 : PASTRY[id]?.cost || 0);
   function take(id) {
-    if (stock[id] <= 0) return false;
-    stock[id]--; res.used += ING[id] ? ING[id].cost : PASTRIES.find((p) => p.id === id).cost;
+    if (!(stock[id] > 0)) return false;
+    stock[id]--; res.used += costOfId(id);
     return true;
   }
+  function putBack(pi) { if (PASTRIES[pi].src === 'grill') return; const id = PASTRIES[pi].id; stock[id]++; res.used -= costOfId(id); }
   const ingName = (id) => t(ING[id].short);
 
   // ---------- gästerna ----------
@@ -152,7 +172,7 @@ export function makeDay(G) {
     let pk = -1;
     if (pastryK !== undefined) pk = pastryK;
     else if (Math.random() < g.pastry) {
-      const cand = pHere.filter((i) => stock[PASTRIES[i].id] > (Rs[PASTRIES[i].id] || 0));
+      const cand = pHere.filter((i) => stock[stockId(i)] > (Rs[stockId(i)] || 0));
       if (cand.length) pk = cand[(Math.random() * cand.length) | 0];
     }
     const prog = Math.min(1, tm / DAY_SECONDS);
@@ -236,7 +256,7 @@ export function makeDay(G) {
   function actBrygg(g) {
     if (g >= nGroups) { hint(t('Trasig - lagas i Hörnkaféet'), GROUPS[g].x); return; }
     if (!dose) { hint(t('MALA FÖRST!'), GROUPS[g].x); return; }
-    if (cup) { hint(t('HÄNDERNA FULLA'), GROUPS[g].x); return; }
+    if (cup || tray) { hint(t('HÄNDERNA FULLA'), GROUPS[g].x); return; }
     play('brew');
     startBusy('brygg', DUR.brygg, () => { cup = { base: 'bonor', milk: false, syrup: null, top: null }; dose = false; play('ok'); }, { g });
   }
@@ -249,7 +269,7 @@ export function makeDay(G) {
     startBusy('anga', DUR.anga, () => { cup.milk = true; play('ok'); });
   }
   function actBase(id, x) {
-    if (cup) { hint(t('HÄNDERNA FULLA'), x, 150); return; }
+    if (cup || tray) { hint(t('HÄNDERNA FULLA'), x, 150); return; }
     if (!take(id)) { hint(t('Slut på {0}!', ingName(id).toLowerCase()), x, 150); return; }
     play(id === 'te' ? 'pour' : 'click');
     startBusy(id === 'te' ? 'te' : 'kakao', DUR[id === 'te' ? 'te' : 'kakao'], () => { cup = { base: id, milk: false, syrup: null, top: null }; play('click'); });
@@ -277,16 +297,96 @@ export function makeDay(G) {
     if (!cup) { hint(t('INGET ATT DISKA'), DISK_X, 150); return; }
     startBusy('disk', DUR.disk, () => { cup = null; play('slide'); say(DISK_X, 150, t('SLASK!')); });
   }
+  // c = facket i montern
   function actMonter(c) {
-    if (!pHere.includes(c)) { hint(t('Finns i Hörnkaféet'), MON_COLS[c]); return; }
-    const id = PASTRIES[c].id;
-    if (pastry === c) { pastry = null; stock[id]++; res.used -= PASTRIES[c].cost; play('click'); return; }
-    if (stock[id] <= 0) { hint(t('SLUT I MONTERN'), MON_COLS[c]); return; }
+    // plåten från ugnen ställs in i sitt fack
+    if (tray) {
+      const tc = mon.findIndex((p) => p.id === tray.id);
+      startBusy('monter', DUR.monter, () => {
+        stock[tray.id] = (stock[tray.id] || 0) + tray.n; play('slide');
+        say(MON_COLS[Math.max(0, tc)], 46, t('+{0} {1}', tray.n, t(PASTRY[tray.id].short).toLowerCase()), '#8ee03c');
+        R.say('me', t(pick(['Nybakat!', 'Varmt och gott!'])), { cd: 6 });
+        tray = null;
+      }, { col: Math.max(0, tc) });
+      return;
+    }
+    const p = mon[c];
+    if (!p) { hint(t('Tomt fack'), MON_COLS[c]); return; }
+    const pi = PASTRIES.indexOf(p), id = p.id;
+    if (pastry === pi) { pastry = null; putBack(pi); play('click'); return; }
+    if (stock[id] <= 0) { hint(p.src === 'ugn' && eq.bakugn ? t('Baka mer i ugnen!') : t('SLUT I MONTERN'), MON_COLS[c]); return; }
     startBusy('monter', DUR.monter, () => {
       if (stock[id] <= 0) { hint(t('SLUT I MONTERN'), MON_COLS[c]); return; }
-      if (pastry !== null) { stock[PASTRIES[pastry].id]++; res.used -= PASTRIES[pastry].cost; }
-      take(id); pastry = c; play('click');
+      if (pastry !== null) putBack(pastry);
+      take(id); pastry = pi; play('click');
     }, { col: c });
+  }
+  // ---------- bakugnen: degen in, plåten ut och bär den till montern ----------
+  function ovenPick() {
+    // den sort i montern som har minst kvar och som det finns deg till
+    const c = mon.filter((p) => p.src === 'ugn' && pastryOk(s, p.id) && stock[p.deg] > 0).sort((a, b) => (stock[a.id] || 0) - (stock[b.id] || 0));
+    return c[0] || null;
+  }
+  function actOven() {
+    const x = OVEN_X + 13;
+    if (oven.st === 'baking') { hint(t('I ugnen - {0} s kvar', Math.ceil(BAKE - oven.t)), x, 150); return; }
+    if (oven.st === 'burnt') { play('click'); startBusy('rengor', DUR.rengor, () => { oven.st = 'idle'; say(x, 150, t('Rent igen')); }); return; }
+    if (oven.st === 'ready') {
+      if (cup || pastry !== null || tray) { hint(t('HÄNDERNA FULLA'), x, 150); return; }
+      startBusy('ugn', DUR.ugn, () => { tray = { id: oven.id, n: oven.n }; oven.st = 'idle'; play('slide'); say(x, 150, t('Till montern!'), '#ffd23f'); });
+      return;
+    }
+    const p = ovenPick();
+    if (!p) {
+      const any = mon.some((q) => q.src === 'ugn');
+      hint(any ? t('Ingen deg - köp hos grossisten') : t('Ställ bullar eller kringlor i montern'), x, 150);
+      return;
+    }
+    const n = Math.min(TRAY, stock[p.deg]);
+    play('click');
+    startBusy('ugn', DUR.ugn, () => {
+      stock[p.deg] -= n; oven.st = 'baking'; oven.t = 0; oven.id = p.id; oven.n = n;
+      say(x, 150, t('{0} {1} i ugnen', n, t(p.short).toLowerCase()));
+    });
+  }
+  // ---------- smörgåsgrillen: toast på beställning ----------
+  function actGrill() {
+    const x = GRILL_X + 11;
+    if (grill.st === 'grilling') { hint(t('Grillas - {0} s kvar', Math.ceil(GRILL - grill.t)), x, 150); return; }
+    if (grill.st === 'burnt') { play('click'); startBusy('rengor', DUR.rengor, () => { grill.st = 'idle'; say(x, 150, t('Rent igen')); }); return; }
+    if (grill.st === 'ready') {
+      if (pastry !== null || tray) { hint(t('HÄNDERNA FULLA'), x, 150); return; }
+      startBusy('grill', DUR.grill, () => { grill.st = 'idle'; pastry = TOAST_I; play('click'); });
+      return;
+    }
+    if (!take('toastpaket')) { hint(t('Slut på toastbröd!'), x, 150); return; }
+    play('click');
+    startBusy('grill', DUR.grill, () => { grill.st = 'grilling'; grill.t = 0; });
+  }
+  // ---------- ismaskinen ----------
+  function actIs() {
+    if (!cup) { hint(t('INGEN KOPP'), ICE.x + 14, 120); return; }
+    if (cup.ice) { hint(t('REDAN IS'), ICE.x + 14, 120); return; }
+    if (cup.top) { hint(t('ISEN FÖRE TOPPEN'), ICE.x + 14, 120); return; }
+    if (!take('is')) { hint(t('Slut på is!'), ICE.x + 14, 120); return; }
+    play('click');
+    startBusy('is', DUR.is, () => { cup.ice = true; play('ok'); });
+  }
+  // ovenn och grillen tickar även när du gör annat
+  function updMachines(dt) {
+    if (oven.st === 'baking') { oven.t += dt; if (oven.t >= BAKE) { oven.st = 'ready'; oven.t = 0; play('bell'); pops.add(OVEN_X + 13, 150, t('Klart i ugnen!'), '#8ee03c'); } }
+    else if (oven.st === 'ready') {
+      oven.t += dt;
+      if (oven.t >= BAKE_BURN) {
+        oven.st = 'burnt'; res.used += oven.n * PASTRY[oven.id].cost; play('fel');
+        pops.add(OVEN_X + 13, 150, t('BRÄNT!'), '#ff6a6a'); R.say('me', t('Åh nej, bränt!'), { cd: 3, col: '#a02818' });
+      }
+    }
+    if (grill.st === 'grilling') { grill.t += dt; if (grill.t >= GRILL) { grill.st = 'ready'; grill.t = 0; play('ok'); } }
+    else if (grill.st === 'ready') {
+      grill.t += dt;
+      if (grill.t >= GRILL_BURN) { grill.st = 'burnt'; play('fel'); pops.add(GRILL_X + 11, 150, t('BRÄND TOAST!'), '#ff6a6a'); }
+    }
   }
 
   // ---------- servera ----------
@@ -335,7 +435,7 @@ export function makeDay(G) {
     showServe(k, r);
     if (r.dr) cup = null;                         // fel dryck ges ändå bort (och kostar)
     if (r.pr === 1) pastry = null;
-    else if (r.pr === 2) { say(k.x, 30, t('Tillbaka i montern'), '#d8d2c0'); stock[PASTRIES[pastry].id]++; res.used -= PASTRIES[pastry].cost; pastry = null; }
+    else if (r.pr === 2 && pastry !== TOAST_I) { say(k.x, 30, t('Tillbaka i montern'), '#d8d2c0'); putBack(pastry); pastry = null; }
   }
 
   // ---------- kassören: tar bakverken ur montern och ger dem till gästerna ----------
@@ -346,10 +446,10 @@ export function makeDay(G) {
     W.update(dt);
     if (W.path.length) return;
     if (clerk.st === 'idle') {
-      const k = customers.find((c) => c.state === 'wait' && c.pastry >= 0 && !c.gotPastry && !c.claimed && !(pastry === c.pastry) && stock[PASTRIES[c.pastry].id] > 0);
+      const k = customers.find((c) => c.state === 'wait' && c.pastry >= 0 && colOf(c.pastry) >= 0 && !c.gotPastry && !c.claimed && !(pastry === c.pastry) && stock[PASTRIES[c.pastry].id] > 0);
       if (k) {
         k.claimed = true; clerk.target = k; clerk.st = 'fetch';
-        W.walkTo(MON_COLS[k.pastry], WORK_Y, () => {
+        W.walkTo(MON_COLS[colOf(k.pastry)], WORK_Y, () => {
           W.dir = 'up';
           clerk.busyT = 0.5; clerk.fin = () => {
             clerk.fin = null;
@@ -359,7 +459,7 @@ export function makeDay(G) {
             W.walkTo(k.x, WORK_Y, () => {
               W.dir = 'up'; k.claimed = false;
               if (k.state === 'wait' && !k.gotPastry) { const r = judge(k, null, clerk.item, true); showServe(k, r); if (r.pr === 1 && !r.happy) R.say('clerk', t(pick(SAY.clerk)), { cd: 4 }); }
-              else { stock[PASTRIES[clerk.item].id]++; res.used -= PASTRIES[clerk.item].cost; }
+              else putBack(clerk.item);
               clerk.item = -1; clerk.st = 'idle';
             });
           };
@@ -370,6 +470,116 @@ export function makeDay(G) {
     }
   }
 
+  // ---------- bagaren, konditorn och baristan (personaltrappan) ----------
+  // Varje medarbetare är en egen gubbe i köket: { role, w, look, name, sp, busyT, fin, item } där item är det hen bär.
+  const crew = [];
+  for (const e of s.staff) {
+    if (e.role === 'kassor') continue;
+    if (e.role === 'bagare' && !eq.bakugn) continue;
+    if (e.role === 'konditor' && !cakeIds.length) continue;
+    const home = { bagare: [OVEN_X - 8, 176], konditor: [RACK.x + 30, 150], barista: [GROUPS[1].sx + 8, WORK_Y] }[e.role];
+    if (!home) continue;
+    const W = createWalker({ top: 116, bottom: 197, left: 8, right: 376, spawn: home, speed: 48 + e.speed * 8 });
+    W.setObstacles(obstacles);
+    crew.push({ role: e.role, w: W, home, look: staffLook(e.lookSeed), name: nameOf(e.nameIx), sp: 1.25 - e.speed * 0.08, busyT: 0, fin: null, item: null, cakeT: 6 });
+  }
+  const work = (c, sec, fn) => { c.busyT = sec * c.sp; c.fin = fn; };
+  function goHome(c) { if (Math.hypot(c.w.px - c.home[0], c.w.py - c.home[1]) > 3) c.w.walkTo(c.home[0], c.home[1], () => { c.w.dir = c.role === 'bagare' ? 'down' : 'up'; }); }
+  function updCrew(dt) {
+    for (const c of crew) {
+      if (c.busyT > 0) { c.busyT -= dt; if (c.busyT <= 0) { const f = c.fin; c.fin = null; f?.(); } continue; }
+      c.w.update(dt);
+      if (c.w.path.length) continue;
+      if (c.role === 'bagare') updBagare(c);
+      else if (c.role === 'konditor') updKonditor(c, dt);
+      else if (c.role === 'barista') updBarista(c);
+    }
+  }
+  // bagaren: degen in när ugnen är ledig, plåten till montern när den är klar, rengör om något bränts
+  function updBagare(c) {
+    if (c.item) {
+      const col = mon.findIndex((p) => p.id === c.item.id);
+      c.w.walkTo(MON_COLS[Math.max(0, col)], WORK_Y, () => {
+        c.w.dir = 'up';
+        const it = c.item; if (!it || c.fin) return;
+        work(c, 0.4, () => { if (c.item !== it) return; stock[it.id] = (stock[it.id] || 0) + it.n; play('slide'); R.say(c, t(pick(['Nybakat!', 'Varmt och gott!'])), { cd: 8 }); c.item = null; });
+      });
+      return;
+    }
+    const at = (fn) => c.w.walkTo(OVEN_X + 4, BENCH_Y, () => { c.w.dir = 'down'; fn(); });
+    if (oven.st === 'ready' && oven.t > 0.4) { at(() => work(c, DUR.ugn, () => { if (oven.st !== 'ready') return; c.item = { id: oven.id, n: oven.n }; oven.st = 'idle'; })); return; }
+    if (oven.st === 'burnt') { at(() => work(c, DUR.rengor, () => { if (oven.st === 'burnt') oven.st = 'idle'; R.say(c, t('Rent igen'), { cd: 6 }); })); return; }
+    const p = oven.st === 'idle' ? ovenPick() : null;
+    if (p) { at(() => work(c, DUR.ugn, () => { if (oven.st !== 'idle' || !(stock[p.deg] > 0)) return; const n = Math.min(TRAY, stock[p.deg]); stock[p.deg] -= n; Object.assign(oven, { st: 'baking', t: 0, id: p.id, n }); })); return; }
+    goHome(c);
+  }
+  // konditorn: en tårta i taget vid bagarvagnen, bitarna in i montern; råvarorna dras från kassan
+  function updKonditor(c, dt) {
+    if (c.item) {
+      const col = mon.findIndex((p) => p.id === c.item.id);
+      c.w.walkTo(MON_COLS[Math.max(0, col)], WORK_Y, () => {
+        c.w.dir = 'up';
+        const it = c.item; if (!it || c.fin) return;
+        work(c, 0.5, () => {
+          if (c.item !== it) return;
+          stock[it.id] = (stock[it.id] || 0) + CAKE_SLICES; res.spent = (res.spent || 0) + CAKE_SLICES * PASTRY[it.id].cost;
+          play('slide'); R.say(c, t('Ny tårta!'), { cd: 8 }); c.item = null;
+        });
+      });
+      return;
+    }
+    c.cakeT -= dt;
+    const want = cakeIds.filter((id) => (stock[id] || 0) < 3).sort((a, b) => (stock[a] || 0) - (stock[b] || 0))[0];
+    if (want && c.cakeT <= 0) {
+      c.w.walkTo(c.home[0], c.home[1], () => {
+        c.w.dir = 'left';
+        R.emote(c, 'not', { life: 1.4 });
+        work(c, 9, () => { c.item = { id: want, n: CAKE_SLICES }; c.cakeT = 4; });
+      });
+      return;
+    }
+    goHome(c);
+  }
+  // baristan: tar den väntande gäst som väntat längst och som ingen gör en dryck åt, gör drycken och serverar
+  const stepTime = (d) => DUR.mala + DUR.brygg * (d.base === 'bonor' ? 1 : 0) + (d.base !== 'bonor' ? DUR.kakao : 0) + (d.milk ? DUR.anga : 0) + (d.syrup ? DUR.sirap : 0) + (d.top ? 0.7 : 0) + (d.ice ? DUR.is : 0) + 1.2;
+  function updBarista(c) {
+    if (c.item) {
+      const k = c.target;
+      if (!k || k.state !== 'wait' || k.gotDrink) { c.item = null; c.target = null; if (k) k.claimedD = false; return; }
+      c.w.walkTo(k.x, WORK_Y, () => {
+        c.w.dir = 'up'; k.claimedD = false;
+        if (k.state === 'wait' && !k.gotDrink) { const r = judge(k, c.item, -1, true); showServe(k, r); if (!r.happy) R.say(c, t(pick(SAY.clerk)), { cd: 4 }); }
+        c.item = null; c.target = null;
+      });
+      return;
+    }
+    const k = customers.filter((q) => q.state === 'wait' && !q.gotDrink && !q.claimedD && !(cup && sameDrink(cup, menu[q.wish])))
+      .sort((a, b) => a.patience / a.pmax - b.patience / b.pmax)[0];
+    if (k && makeable(menu[k.wish])) {
+      const d = menu[k.wish];
+      k.claimedD = true; c.target = k;
+      c.w.walkTo(GROUPS[1].sx, WORK_Y, () => {
+        c.w.dir = 'up';
+        if (!needsOf(d).every((id) => stock[id] > 0)) { k.claimedD = false; c.target = null; return; }
+        for (const id of needsOf(d)) take(id);
+        R.say(c, t(pick(SAY.strax)), { cd: 9 });
+        work(c, stepTime(d), () => { c.item = { base: d.base, milk: d.milk, syrup: d.syrup, top: d.top, ice: d.ice }; play('ok'); });
+      });
+      return;
+    }
+    goHome(c);
+  }
+  function drawCrew(ctx, c) {
+    const W = c.w, walking = W.path.length > 0, hold = !!c.item;
+    const frame = c.busyT > 0 ? 9 : hold ? (walking ? [7, 9, 8, 9][Math.floor(tm * 8.5) % 4] : 9) : walking ? WALK_SEQ[Math.floor(tm * 8.5) % 4] : (Math.sin(tm * 1.6 + W.px) > 0.92 ? 4 : 0);
+    drawPerson(ctx, W.px, W.py, c.look, W.dir, frame);
+    if (!hold) return;
+    const x = Math.round(W.px) + (W.dir === 'left' ? -3 : 3), y = Math.round(W.py) - 11;
+    if (c.role === 'barista') drawAt(ctx, drinkSprite(c.item), x, y);
+    else if (c.role === 'bagare') drawAt(ctx, trayCanvas(c.item.id), x, y + 2);
+    else drawAt(ctx, platedPastry(c.item.id), x, y);
+  }
+
   // ---------- nästa steg för en ny spelare (pil över stationen) ----------
   function nextStep() {
     const k = customers.filter((c) => c.state === 'wait').sort((a, b) => a.patience - b.patience)[0];
@@ -378,8 +588,9 @@ export function makeDay(G) {
     if (!k.gotDrink) {
       if (cup) {
         if (sameDrink(cup, d)) return { x: k.x, y: 40, label: t('Servera!') };
-        const ok = cup.base === d.base && (!cup.milk || d.milk) && (!cup.syrup || cup.syrup === d.syrup) && (!cup.top || cup.top === d.top);
+        const ok = cup.base === d.base && (!cup.milk || d.milk) && (!cup.syrup || cup.syrup === d.syrup) && (!cup.top || cup.top === d.top) && (!cup.ice || d.ice);
         if (!ok) return { x: DISK_X, y: 168, label: t('Fel - häll ut') };
+        if (d.ice && !cup.ice) return { x: ICE.x + 14, y: 124, label: t('Is') };
         if (d.milk && !cup.milk) return { x: WAND.x, y: 62, label: t('Ånga') };
         if (d.syrup && !cup.syrup) return { x: SYRUP_X[d.syrup], y: 166, label: t('Sirap') };
         const tx = { konst: KONST_X, gradde: GRADDE_X, kanel: KANEL_X }[d.top];
@@ -388,7 +599,11 @@ export function makeDay(G) {
       else if (d.base === 'kakao') return { x: KAKAO_X, y: 166, label: t('Kakao') };
       else return { x: TE_X, y: 166, label: t('Te') };
     }
-    if (k.pastry >= 0 && !k.gotPastry && !clerk) return pastry === k.pastry ? { x: k.x, y: 40, label: t('Servera!') } : { x: MON_COLS[k.pastry], y: 46, label: t('Montern') };
+    if (k.pastry >= 0 && !k.gotPastry && (!clerk || k.pastry === TOAST_I)) {
+      if (pastry === k.pastry) return { x: k.x, y: 40, label: t('Servera!') };
+      if (k.pastry === TOAST_I) return grill.st === 'ready' ? { x: GRILL_X + 11, y: 166, label: t('Ta toasten') } : grill.st === 'idle' ? { x: GRILL_X + 11, y: 166, label: t('Grilla') } : null;
+      return { x: MON_COLS[colOf(k.pastry)], y: 46, label: t('Montern') };
+    }
     return null;
   }
 
@@ -405,20 +620,24 @@ export function makeDay(G) {
       if (x >= 297 && x < 320) { go(WAND.sx, WORK_Y, 'up', actAnga); return; }
       if (x >= 320 && x < 350) { go(GRIND.sx, WORK_Y, 'up', actMala); return; }
     }
-    // bakbänken
+    // ismaskinen (där mjölkbackarna stod)
+    if (L.ice && x < ICE.x + 28 && y >= 128 && y < 168) { go(ICE.sx + 4, 150, 'left', actIs); return; }
+    // bakbänken: bara utrustning du har köpt
     if (y >= 160) {
       if (Math.abs(x - DISK_X) < 22) { go(DISK_X, BENCH_Y, 'down', actDisk); return; }
-      if (Math.abs(x - TE_X) < 14) { go(TE_X, BENCH_Y, 'down', () => actBase('te', TE_X)); return; }
-      if (stageN >= 2) for (const [id, sx] of Object.entries(SYRUP_X)) {
+      if (eq.vattenkokare && Math.abs(x - TE_X) < 14) { go(TE_X, BENCH_Y, 'down', () => actBase('te', TE_X)); return; }
+      if (stageN >= 2 && eq.siraphylla) for (const [id, sx] of Object.entries(SYRUP_X)) {
         if (Math.abs(x - sx) <= 6) {
           if (ING[id].kop && !owns(ING[id].kop)) { hint(t('Gourmetsirap - i butiken'), sx, 150); G.butik.show('las', 'gourmet'); return; }
           go(sx, BENCH_Y, 'down', () => actSirap(id)); return;
         }
       }
       if (Math.abs(x - KAKAO_X) < 16) { go(KAKAO_X, BENCH_Y, 'down', () => actBase('kakao', KAKAO_X)); return; }
-      if (stageN >= 2 && Math.abs(x - GRADDE_X) < 10) { go(GRADDE_X, BENCH_Y, 'down', () => actTop('gradde', GRADDE_X)); return; }
-      if (Math.abs(x - KANEL_X) < 12) { go(KANEL_X, BENCH_Y, 'down', () => actTop('kanel', KANEL_X)); return; }
-      if (Math.abs(x - KONST_X) < 16) { go(KONST_X, BENCH_Y, 'down', () => actTop('konst', KONST_X)); return; }
+      if (stageN >= 2 && eq.graddsifon && Math.abs(x - GRADDE_X) < 10) { go(GRADDE_X, BENCH_Y, 'down', () => actTop('gradde', GRADDE_X)); return; }
+      if (eq.kryddhylla && Math.abs(x - KANEL_X) < 11) { go(KANEL_X, BENCH_Y, 'down', () => actTop('kanel', KANEL_X)); return; }
+      if (eq.bakugn && x >= OVEN_X - 1 && x < OVEN_X + 27) { go(OVEN_X + 13, BENCH_Y, 'down', actOven); return; }
+      if (eq.lattekannor && Math.abs(x - KONST_X) < 16) { go(KONST_X, BENCH_Y, 'down', () => actTop('konst', KONST_X)); return; }
+      if (eq.grill && x >= GRILL_X - 2) { go(GRILL_X + 11, BENCH_Y, 'down', actGrill); return; }
     }
     walker.walkTo(x, y);
   }
@@ -441,6 +660,7 @@ export function makeDay(G) {
     const pxo = dir === 'left' ? -2 : dir === 'right' ? 2 : dir === 'up' ? 5 : -6;
     if (ps) drawAt(ctx, ps, px + pxo, hy + 1);
     if (cs) drawAt(ctx, cs, px + cxo, hy);
+    if (tray) drawAt(ctx, trayCanvas(tray.id), px + (dir === 'left' ? -4 : dir === 'right' ? 4 : 0), hy + 2);
   }
   function drawClerk(ctx) {
     const W = clerk.w, walking = W.path.length > 0, hold = clerk.item >= 0;
@@ -535,11 +755,11 @@ export function makeDay(G) {
   // montern: bakverken som finns (högst fyra av varje sort syns)
   function drawMonter(ctx) {
     const slots = [[-6, 80], [6, 80], [-6, 67], [6, 67]];
-    for (const c of pHere) {
-      const sp = pastrySprite(PASTRIES[c].id), n = Math.min(4, stock[PASTRIES[c].id]);
+    mon.forEach((p, c) => {
+      const sp = pastrySprite(p.id), n = Math.min(4, stock[p.id] || 0);
       for (let i = 0; i < n; i++) { const [dx, by] = slots[i]; drawAt(ctx, sp, MON_COLS[c] + dx, by); }
-      if (stock[PASTRIES[c].id] <= 0) { ctx.fillStyle = 'rgba(23,21,26,.7)'; ctx.fillRect(MON_COLS[c] - 10, 70, 21, 8); ctxText(ctx, SMALL, t('SLUT'), MON_COLS[c] - 8, 72, '#ff8a7a'); }
-    }
+      if (!(stock[p.id] > 0)) { ctx.fillStyle = 'rgba(23,21,26,.7)'; ctx.fillRect(MON_COLS[c] - 10, 70, 21, 8); ctxText(ctx, SMALL, t('SLUT'), MON_COLS[c] - 8, 72, '#ff8a7a'); }
+    });
   }
   function drawMachineLive(ctx) {
     const brew = busy && busy.kind === 'brygg', steam = busy && busy.kind === 'anga', grind = busy && busy.kind === 'mala';
@@ -629,8 +849,14 @@ export function makeDay(G) {
   }
   // lagret syns under stationerna: siffran i en liten lapp, röd när det är slut
   function drawStockTags(ctx) {
-    const tags = [['bonor', GRIND.x, 108], ['mjolk', WAND.x, 108], ['te', TE_X, 210], ['kakao', KAKAO_X, 210], ['kanel', KANEL_X, 210]];
-    if (stageN >= 2) { tags.push(['gradde', GRADDE_X, 210]); for (const [id, x] of Object.entries(SYRUP_X)) if (!ING[id].kop || owns(ING[id].kop)) tags.push([id, x, 172]); }
+    const tags = [['bonor', GRIND.x, 108], ['mjolk', WAND.x, 108], ['kakao', KAKAO_X, 210]];
+    if (eq.vattenkokare) tags.push(['te', TE_X, 210]);
+    if (eq.kryddhylla) tags.push(['kanel', KANEL_X, 210]);
+    if (eq.grill) tags.push(['toastpaket', GRILL_X + 11, 210]);
+    if (L.ice) tags.push(['is', ICE.x + 14, 167]);
+    if (eq.bakugn) { const p = ovenPick(); if (p) tags.push([p.deg, OVEN_X + 13, 210]); }
+    if (stageN >= 2 && eq.graddsifon) tags.push(['gradde', GRADDE_X, 210]);
+    if (stageN >= 2 && eq.siraphylla) for (const [id, x] of Object.entries(SYRUP_X)) if (!ING[id].kop || owns(ING[id].kop)) tags.push([id, x, 172]);
     for (const [id, x, y] of tags) {
       const n = stock[id], col = n <= 0 ? '#ff6a6a' : n < 5 ? '#ffd23f' : '#e8dcc0';
       const sN = String(Math.min(99, n)), w = textW(SMALL, sN);
@@ -710,6 +936,8 @@ export function makeDay(G) {
         walker.update(dt);
       }
       updClerk(dt);
+      updMachines(dt);
+      updCrew(dt);
       // nya gäster: tätare mitt i rusningen, med bättre meny och i en större lokal
       custIn -= dt;
       if (custIn <= 0 && tm > DAY_SECONDS - LAST_ORDER) custIn = 1e9;
@@ -776,11 +1004,15 @@ export function makeDay(G) {
       list.push({ fy: walker.py + (up ? 0.01 : -0.01), draw: () => drawMe(ctx) });
       list.push({ fy: walker.py + (up ? -0.01 : 0.01), draw: () => drawHeld(ctx) });
       if (clerk) list.push({ fy: clerk.w.py, draw: () => drawClerk(ctx) });
+      for (const c of crew) list.push({ fy: c.w.py, draw: () => drawCrew(ctx, c) });
       list.push({ fy: CRATES.y, draw: () => ctx.drawImage(L.crates, CRATES.x, CRATES.y - L.crates.height + 1) });
       list.push({ fy: BUCKET.y, draw: () => ctx.drawImage(L.bucket, BUCKET.x, BUCKET.y - L.bucket.height + 1) });
       if (L.rack) list.push({ fy: RACK.y, draw: () => ctx.drawImage(L.rack, RACK.x - 1, RACK.y - L.rack.height + 3) });
       list.sort((a, b) => a.fy - b.fy).forEach((d) => d.draw());
       ctx.drawImage(L.bench, 0, 0);
+      if (eq.bakugn) drawOvenLive(ctx, OVEN_X, 182, oven.st, oven.st === 'baking' ? oven.t / BAKE : oven.st === 'ready' ? oven.t / BAKE_BURN : 1, tm);
+      if (eq.grill) drawGrillLive(ctx, GRILL_X, 182, grill.st, grill.st === 'grilling' ? grill.t / GRILL : grill.st === 'ready' ? grill.t / GRILL_BURN : 1, tm);
+      if (L.ice) drawIceLive(ctx, ICE.x + 2, ICE.y, !!(busy && busy.kind === 'is'), tm);
       drawBenchLive(ctx);
       drawStockTags(ctx);
       drawBubbles(ctx);
@@ -818,8 +1050,12 @@ export function makeDay(G) {
     res, stock,
     time: () => tm,
     setTime(v) { tm = v; },
-    calm() { custIn = 1e9; },
+    calm() { custIn = 1e9; customers.length = 0; },
     spawnAny() { const k = spawn(); return k ? k.state : null; },
+    machines: () => ({ oven: oven.st, grill: grill.st, tray: tray ? tray.id : null }),
+    ovenFast(burn = false) { if (oven.st === 'baking') { oven.st = 'ready'; oven.t = burn ? BAKE_BURN : 0; } else if (burn && oven.st === 'ready') oven.t = BAKE_BURN; },
+    grillFast() { if (grill.st === 'grilling') grill.t = GRILL; },
+    crew: () => crew.map((c) => ({ role: c.role, x: Math.round(c.w.px), y: Math.round(c.w.py), item: c.item ? (c.item.id || c.item.base) : null })),
     setPatience(frac) { for (const k of customers) k.patience = k.pmax * frac; },
     reactions: () => R.list.map((e) => e.id || e.text),
     forceCustomer(wish = 0, pastryK = -1) { const k = spawn(true, wish, pastryK); return k ? { id: k.id, wish: k.wish, pastry: k.pastry, spot: k.spot, x: SPOTS[k.spot] } : null; },

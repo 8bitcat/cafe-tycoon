@@ -4,7 +4,11 @@
 // bryggrupp, två platser) och Hörnkaféet (Pixelcitys kafé), menyn på tavlan ur spelarens egen meny och
 // bakbänkens nya stationer (te, sirapshyllan, vispgrädde, kanel). Ett pixelkorn: heltal, skala 1.
 import { Pix, SMALL, ctxText, textW, text, mix, mul, css, hash, bayer } from './core/floor-pix.js';
-import { PASTRIES } from './data.js';
+import { paintOven, paintGrill, paintIceMachine, PASTRY_EXTRA, DOUGH_ICON, glassRows } from './utrustning-art.js';
+import { EXTRA } from './cafe-art.js';
+Object.assign(EXTRA.pastry, PASTRY_EXTRA);
+Object.assign(EXTRA.icon, DOUGH_ICON);
+EXTRA.glassRows = glassRows;
 import { t, kr } from './i18n.js';
 
 export const FW = 384, FH = 216, HUD_H = 18;
@@ -33,6 +37,8 @@ export const MANO = [{ x: 258, y: 59 }, { x: 274, y: 59 }];
 // bakbänkens stationer
 export const DISK_X = 27, TE_X = 84, KAKAO_X = 172, GRADDE_X = 204, KANEL_X = 236, KONST_X = 291;
 export const SYRUP_X = { vanilj: 110, karamell: 122, hassel: 134, pepparkaka: 146 };
+// köpt utrustning: bakugnen på bakbänken (x..x+26), grillen längst till höger (x..x+22), ismaskinen där mjölkbackarna stod
+export const OVEN_X = 248, GRILL_X = 356, ICE = { x: 4, y: 164, sx: 34 };
 // möbler på golvet (hinder för gången)
 export const RADIO = { x: 331, y: 168 };
 export const CRATES = { x: 4, y: 164 }, BUCKET = { x: 356, y: 178 }, RACK = { x: 104, y: 163 };
@@ -140,6 +146,9 @@ const ICONS = {
   sirap: ['.#...', '.#...', '###..', '#.#..', '###..'],  // flaska med pump
   gradde: ['..#..', '.###.', '#####', '.###.', '.#.#.'], // gräddtopp
   kanel: ['#....', '.##..', '..##.', '...##', '....#'],  // kanelstång
+  ugn: ['#####', '#...#', '#.#.#', '#...#', '#####'],    // ugnslucka
+  toast: ['.###.', '#####', '#.#.#', '#####', '#####'],  // brödskiva
+  is: ['##.##', '##.##', '.....', '##.##', '##.##'],     // isbitar
 };
 const ICON_CHALK = { mala: 0xe8b888, brygg: 0xd8a070, anga: 0xd8ecf4, konst: 0xf6a0c0, kakao: 0xd09a70, te: 0x8ad8c0, gradde: 0xfffaf0, kanel: 0xd88a4a };
 const NOTE = ['.##', '.#.', '.#.', '##.', '##.'];     // noten från radion
@@ -425,9 +434,11 @@ function paintFikaBoard(P, x, y, w, h, pastries, kiosk) {
   chalk(P, title, x + (w >> 1) - (textW(SMALL, title) >> 1), y + 2, gold, 1);
   glyph(P, ['#.#', '###', '.#.'], x + (w >> 1) - 16, y + 3, 0xf6a0c0, 0.9);
   glyph(P, ['#.#', '###', '.#.'], x + (w >> 1) + 13, y + 3, 0xf6a0c0, 0.9);
-  pastries.forEach((p, i) => {
-    const ry = y + 9 + i * 6, price = kr(p.price);
-    chalk(P, t(p.name).toUpperCase(), x + 3, ry, ink, 10 + i);
+  pastries.slice(0, kiosk ? 2 : 3).forEach((p, i) => {
+    const ry = y + 9 + i * (kiosk ? 7 : 6), price = kr(p.price);
+    const maxW = w - 9 - textW(SMALL, price);
+    let nm = t(p.name).toUpperCase(); while (nm.length > 1 && textW(SMALL, nm) > maxW) nm = nm.slice(0, -1);
+    chalk(P, nm, x + 3, ry, ink, 10 + i);
     chalk(P, price, x + w - 3 - textW(SMALL, price), ry, gold, 20 + i);
   });
 }
@@ -645,13 +656,14 @@ function paintMonter(P, stage, pastries) {
   area(P, x0 - 1, top - 1, w + 2, 4, (X, Y, i, j) => jit([0xb07a4a, 0x8a5a32, 0x6a4024, 0xc9a44a][j], X, Y, 38, 0.05));
   // sockeln med prislappar
   area(P, x0 - 1, 82, w + 2, 8, (X, Y, i, j) => (j === 0 ? 0xf0d27a : j === 1 ? 0x8a6a28 : jit(0x4a2a16, X, Y, 39, 0.08)));
-  PASTRIES.forEach((p, i) => {
-    const here = pastries.some((q) => q.id === p.id);
-    if (!here) {   // facket står tomt tills bakverket finns i lokalen
-      P.rect(MON_COLS[i] - 9, 84, 18, 7, 0x3a2a1e); text(P, SMALL, '- -', MON_COLS[i] - 5, 85, 0x8a7a6a);
+  // ett fack per bakverk som spelaren ställt i montern (pastries[c] står i facket c)
+  MON_COLS.forEach((cx, c) => {
+    const p = pastries[c];
+    if (!p) {   // facket står tomt
+      P.rect(cx - 9, 84, 18, 7, 0x3a2a1e); text(P, SMALL, '- -', cx - 5, 85, 0x8a7a6a);
       return;
     }
-    const s = kr(p.price), tw = textW(SMALL, s), tx = MON_COLS[i] - (tw >> 1);
+    const s = kr(p.price), tw = textW(SMALL, s), tx = cx - (tw >> 1);
     P.rect(tx - 2, 84, tw + 4, 7, 0xfaf6ee); P.hl(tx - 2, 90, tw + 4, 0xb8b0a0);
     text(P, SMALL, s, tx, 85, 0x3a2810);
   });
@@ -857,7 +869,8 @@ function paintCakeDome(P, cx) {
 
 // Bakbänken längst fram: diskho, radio, sirapsflaskor, kakaostationen,
 // nybakade bullar, mjölkkannor för lattekonst. Ritas ovanpå baristan.
-export function paintBench(stage) {
+// eq = köpt utrustning: det som inte är köpt syns inte (Carl 13 dec)
+export function paintBench(stage, eq = {}) {
   const P = new Pix(FW, FH);
   const kiosk = stage === 1;
   const T = BENCH.top, F = BENCH.face;
@@ -899,6 +912,7 @@ export function paintBench(stage) {
   P.rect(68, T - 3, 6, 4, 0x4f8468); P.vl(73, T - 2, 3, 0x2f5b46);
   P.rect(75, T - 8, 2, 11, 0xf4f1ea); P.vl(76, T - 7, 10, 0xc6bdac);
   // ---- testationen: vattenkokare och teburkar ----
+  if (eq.vattenkokare) {
   P.rect(TE_X - 12, T - 13, 11, 14, 0xc4ccd4); area(P, TE_X - 12, T - 13, 11, 14, (X, Y, i) => chromeAt(i, 11));
   P.hl(TE_X - 11, T - 14, 9, 0x1e1e22); P.rect(TE_X - 8, T - 16, 3, 2, 0x1e1e22);
   P.vl(TE_X - 1, T - 10, 6, 0x2a2a30); P.hl(TE_X - 1, T - 10, 2, 0x2a2a30);           // handtaget
@@ -908,8 +922,9 @@ export function paintBench(stage) {
     P.rect(tx, T - 8, 6, 9, c); P.vl(tx, T - 8, 9, mix(c, WHITE, 0.4)); P.vl(tx + 5, T - 7, 8, mul(c, 0.65));
     P.hl(tx, T - 9, 6, 0x2a2a30); P.rect(tx + 1, T - 5, 4, 3, 0xfaf6ee);
   }
+  }
   // ---- sirapshyllan (Hörnkaféet): fyra flaskor med pumpar ----
-  if (!kiosk) {
+  if (!kiosk && eq.siraphylla) {
     P.hl(SYRUP_X.vanilj - 6, T - 1, SYRUP_X.pepparkaka - SYRUP_X.vanilj + 12, 0x6a4424);
     for (const [id, bx] of Object.entries(SYRUP_X)) {
       const c = { vanilj: 0xf0d890, karamell: 0xd08a2a, hassel: 0x8a4a1a, pepparkaka: 0xb04a2a }[id], x0 = bx - 3;
@@ -917,7 +932,7 @@ export function paintBench(stage) {
       P.rect(x0, T - 7, 7, 4, 0xfaf6ee); P.px(x0 + 3, T - 6, { vanilj: 0xc9a44a, karamell: 0xd9433b, hassel: 0x6a3a1e, pepparkaka: 0x2f8f46 }[id]);
       P.rect(x0 + 2, T - 13, 3, 2, c); P.vl(x0 + 3, T - 17, 4, 0x1e1e22); P.hl(x0 + 3, T - 17, 3, 0x1e1e22); P.px(x0 + 5, T - 16, 0x1e1e22);
     }
-  } else {
+  } else if (kiosk) {
     // luckan: en tom konsolhylla med en lapp om sirapen
     P.hl(104, T - 12, 46, 0x8a8478); P.hl(104, T - 11, 46, 0x5a564e);
     P.rect(112, T - 9, 30, 8, 0xf6e88a); P.hl(112, T - 2, 30, 0xc8b860);
@@ -937,8 +952,8 @@ export function paintBench(stage) {
     P.hl(181, my - 4, 8, 0xf4f1ea); P.px(189, my - 3, 0xa8262c); P.px(190, my - 2, 0xa8262c); P.px(189, my - 1, 0xa8262c);
     P.px(183 + k, my - 2, 0xfff4ea); P.px(186 - k, my - 1, 0xfff4ea);
   }
-  // ---- gräddsifonen (Hörnkaféet) – i luckan en vissen krukväxt ----
-  if (!kiosk) {
+  // ---- gräddsifonen (Hörnkaféet, köpt) – annars en krukväxt ----
+  if (!kiosk && eq.graddsifon) {
     const gx = GRADDE_X;
     area(P, gx - 4, T - 15, 9, 16, (X, Y, i) => chromeAt(i, 9));
     P.hl(gx - 4, T - 15, 9, 0xffffff); P.rect(gx - 3, T - 18, 7, 3, 0x2a2a30); P.hl(gx - 3, T - 18, 7, 0x5a5a62);
@@ -948,29 +963,36 @@ export function paintBench(stage) {
     P.rect(199, T - 6, 11, 8, 0xb86a44); P.hl(199, T - 6, 11, 0xd88a5c); P.vl(209, T - 5, 7, 0x7a3a22); P.hl(198, T - 7, 13, 0xe8a070);
     leaves(P, 204, T - 11, 5, 4, 91, 0x5a4a1e, 0x8a7a3a, 0xb0a05a, 0.5);
   }
-  // ---- kanelstationen: strödosa och en burk med kanelstänger ----
-  P.rect(KANEL_X - 9, T - 9, 7, 10, 0xc4ccd4); area(P, KANEL_X - 9, T - 9, 7, 10, (X, Y, i) => chromeAt(i, 7));
-  P.hl(KANEL_X - 9, T - 10, 7, 0x8e98a4); for (let k = 0; k < 3; k++) P.px(KANEL_X - 8 + k * 2, T - 10, 0x2a2a30);
-  P.rect(KANEL_X - 8, T - 6, 5, 3, 0xb86a34);
-  P.rect(KANEL_X + 1, T - 7, 7, 8, 0xdcf0f6); P.vl(KANEL_X + 1, T - 7, 8, 0xffffff); P.vl(KANEL_X + 7, T - 6, 7, 0x8ab0bc);
-  for (let k = 0; k < 3; k++) { P.vl(KANEL_X + 2 + k * 2, T - 12 + k, 9 - k, 0xb86a34); P.px(KANEL_X + 2 + k * 2, T - 12 + k, 0x7a3a18); }
-  // ---- bakplåt med nybakade kanelbullar på bakplåtspapper ----
-  P.rect(248, T + 1, 26, 12, 0x6a6a72); P.hl(248, T + 1, 26, 0xb4b4bc); P.hl(248, T + 12, 26, 0x2a2a30);
-  P.rect(250, T + 2, 22, 10, 0xf4ecd8); P.hl(250, T + 2, 22, 0xfffaf0);
-  for (let r = 0; r < 2; r++) for (let k = 0; k < 2; k++) {
-    const bx = 252 + k * 9 + (r ? 3 : 0), by = T + 3 + r * 4;
-    P.rect(bx, by, 7, 4, 0xd88e3e); P.hl(bx + 1, by, 5, 0xf4bc6a); P.hl(bx, by + 3, 7, 0xa8602a);
-    P.px(bx + 2, by + 1, 0x7a3814); P.px(bx + 4, by + 2, 0x7a3814); P.px(bx + 3, by + 1, 0xfffaf0); P.px(bx + 5, by + 1, 0xfffaf0);
+  // ---- kanelstationen (kryddhyllan): strödosa och en burk med kanelstänger ----
+  if (eq.kryddhylla) {
+    P.rect(KANEL_X - 9, T - 9, 7, 10, 0xc4ccd4); area(P, KANEL_X - 9, T - 9, 7, 10, (X, Y, i) => chromeAt(i, 7));
+    P.hl(KANEL_X - 9, T - 10, 7, 0x8e98a4); for (let k = 0; k < 3; k++) P.px(KANEL_X - 8 + k * 2, T - 10, 0x2a2a30);
+    P.rect(KANEL_X - 8, T - 6, 5, 3, 0xb86a34);
+    P.rect(KANEL_X + 1, T - 7, 7, 8, 0xdcf0f6); P.vl(KANEL_X + 1, T - 7, 8, 0xffffff); P.vl(KANEL_X + 7, T - 6, 7, 0x8ab0bc);
+    for (let k = 0; k < 3; k++) { P.vl(KANEL_X + 2 + k * 2, T - 12 + k, 9 - k, 0xb86a34); P.px(KANEL_X + 2 + k * 2, T - 12 + k, 0x7a3a18); }
   }
-  // ---- lattekonst-stationen: mjölkkannor, termometer, en övningskopp ----
-  for (const [kx, tall] of [[278, 9], [300, 7]]) {
-    area(P, kx, T + 1 - tall, 7, tall, (X, Y, i) => chromeAt(i, 7));
-    P.hl(kx, T + 1 - tall, 7, 0xffffff); P.px(kx + 7, T + 2 - tall, 0x8e98a4); P.px(kx + 7, T + 3 - tall, 0x6a747e);
-    P.px(kx - 1, T + 3 - tall, 0xc4ccd4); P.px(kx - 1, T + 4 - tall, 0xc4ccd4);
+  // ---- bakugnen (köpt) – annars en bakplåt med kanelbullar från bageriet ----
+  if (eq.bakugn) paintOven(P, OVEN_X, T);
+  else {
+    P.rect(248, T + 1, 26, 12, 0x6a6a72); P.hl(248, T + 1, 26, 0xb4b4bc); P.hl(248, T + 12, 26, 0x2a2a30);
+    P.rect(250, T + 2, 22, 10, 0xf4ecd8); P.hl(250, T + 2, 22, 0xfffaf0);
+    for (let r = 0; r < 2; r++) for (let k = 0; k < 2; k++) {
+      const bx = 252 + k * 9 + (r ? 3 : 0), by = T + 3 + r * 4;
+      P.rect(bx, by, 7, 4, 0xd88e3e); P.hl(bx + 1, by, 5, 0xf4bc6a); P.hl(bx, by + 3, 7, 0xa8602a);
+      P.px(bx + 2, by + 1, 0x7a3814); P.px(bx + 4, by + 2, 0x7a3814); P.px(bx + 3, by + 1, 0xfffaf0); P.px(bx + 5, by + 1, 0xfffaf0);
+    }
   }
-  P.vl(283, T - 14, 7, 0xdce4ea);
-  disc(P, 283, T - 15, 1.6, () => 0xf2ece0);
-  P.px(283, T - 15, 0xd9433b);
+  // ---- lattekonst-stationen (lattekannorna): mjölkkannor och termometer ----
+  if (eq.lattekannor) {
+    for (const [kx, tall] of [[278, 9], [300, 7]]) {
+      area(P, kx, T + 1 - tall, 7, tall, (X, Y, i) => chromeAt(i, 7));
+      P.hl(kx, T + 1 - tall, 7, 0xffffff); P.px(kx + 7, T + 2 - tall, 0x8e98a4); P.px(kx + 7, T + 3 - tall, 0x6a747e);
+      P.px(kx - 1, T + 3 - tall, 0xc4ccd4); P.px(kx - 1, T + 4 - tall, 0xc4ccd4);
+    }
+    P.vl(283, T - 14, 7, 0xdce4ea);
+    disc(P, 283, T - 15, 1.6, () => 0xf2ece0);
+    P.px(283, T - 15, 0xd9433b);
+  }
   P.rect(306, T + 2, 9, 5, 0xf4f1ea); P.hl(306, T + 2, 9, 0xffffff); P.hl(306, T + 6, 9, 0xd8d0c0);   // vikt handduk
   P.hl(306, T + 4, 9, 0x6ab0e0);
   // ---- radion ----
@@ -984,20 +1006,22 @@ export function paintBench(stage) {
   disc(P, rx + 6, ry + 7, 3.3, (X, Y, d) => ((X + Y) % 2 ? 0x3a2a20 : 0x7a6a58));
   P.rect(rx + 11, ry + 4, 6, 3, 0xfff0b0); P.box(rx + 11, ry + 4, 6, 3, 0x8a6a28); P.vl(rx + 13, ry + 4, 3, 0xd9433b);
   P.px(rx + 12, ry + 9, 0x2a2018); P.px(rx + 15, ry + 9, 0x2a2018);
-  // ---- papperspåsar ----
-  for (let k = 0; k < 3; k++) {
+  // ---- smörgåsgrillen (köpt) – annars papperspåsar ----
+  if (eq.grill) paintGrill(P, GRILL_X, T);
+  else for (let k = 0; k < 3; k++) {
     const bx = 354 + k * 9;
     P.rect(bx, T - 8 + k, 8, 11 - k, 0xc89a6a); P.vl(bx, T - 8 + k, 11 - k, 0xe0b888); P.vl(bx + 7, T - 7 + k, 10 - k, 0x8a5a30);
     P.hl(bx, T - 8 + k, 8, 0xa87a48); P.rect(bx + 2, T - 4 + k, 4, 3, 0x2f5b46); P.px(bx + 3, T - 3 + k, 0xf0d27a);
   }
-  // ---- stationernas mässingsbrickor ----
+  // ---- stationernas mässingsbrickor (bara det som finns) ----
   brassPlate(P, DISK_X, F + 3, t('DISK'), 'disk');
-  brassPlate(P, TE_X + 2, F + 3, t('TE'), 'te');
-  if (!kiosk) brassPlate(P, 128, F + 3, t('SIRAP'), 'sirap');
+  if (eq.vattenkokare) brassPlate(P, TE_X + 2, F + 3, t('TE'), 'te');
+  if (!kiosk && eq.siraphylla) brassPlate(P, 128, F + 3, t('SIRAP'), 'sirap');
   brassPlate(P, KAKAO_X, F + 3, t('KAKAO'), 'kakao');
-  if (!kiosk) brassPlate(P, 210, F + 3, t('GRÄDDE'), 'gradde');
-  brassPlate(P, 246, F + 3, t('KANEL'), 'kanel');
-  brassPlate(P, KONST_X, F + 3, t('KONST'), 'konst');
+  if (!kiosk && eq.graddsifon) brassPlate(P, 210, F + 3, t('GRÄDDE'), 'gradde');
+  if (eq.kryddhylla) brassPlate(P, 246, F + 3, t('KANEL'), 'kanel');   // (ugnen har ingen bricka: den syns och det är trångt)
+  if (eq.lattekannor) brassPlate(P, KONST_X, F + 3, t('KONST'), 'konst');
+  if (eq.grill) brassPlate(P, GRILL_X + 12, F + 3, t('TOAST'), 'toast');
   return kiosk ? wornify(P.flush(), 83) : P.flush();
 }
 // mjölkbackar med paket (hinder uppe till vänster)
@@ -1056,14 +1080,19 @@ function paintBucket() {
 // förhandsvisning av alla sprites (för utvecklingen: _debug.sheet())
 
 // Alla lager för en dag (målas en gång när dagen börjar; menyn på tavlan är dagens meny)
-export function paintLayers(stage, menu, pastries) {
+// pastries = bakverken i montern (fack för fack); eq = köpt utrustning; board = det som står på fikatavlan
+export function paintLayers(stage, menu, pastries, eq = {}, board = pastries) {
   const kiosk = stage === 1;
+  let crates;
+  if (eq.ismaskin) { const P = new Pix(28, 34); paintIceMachine(P, 2, 33); crates = P.flush(); }
+  else crates = kiosk ? wornify(paintCrates(), 92) : paintCrates();
   return {
-    back: paintBack(stage, menu, pastries),
+    back: paintBack(stage, menu, board),
     counter: paintCounter(stage, pastries),
     glass: paintGlass(),
-    bench: paintBench(stage),
-    crates: kiosk ? wornify(paintCrates(), 92) : paintCrates(),
+    bench: paintBench(stage, eq),
+    crates,
+    ice: !!eq.ismaskin,
     bucket: paintBucket(),
     rack: kiosk ? null : paintRack(),
   };

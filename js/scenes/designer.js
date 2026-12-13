@@ -5,8 +5,8 @@ import { personSprite, makeLook } from '../core/people.js';
 import { BIG, SMALL } from '../core/floor-pix.js';
 import { ui, btn, txt, tw, fit, card, oak, stars, groupIcon, toast, ICONS, GOLD, INK, ESPRESSO, MINT } from '../ui.js';
 import { drinkSprite, drinkSpriteBig, ingIcon, bubble } from '../cafe-art.js';
-import { BASES, SYRUPS, TOPPINGS, TOP_NAME, GROUPS, ING, TASTE_AXES, TASTE_NAME, costOf, suggestPrice, validRecipe } from '../data.js';
-import { setMenuDrink } from '../state.js';
+import { BASES, SYRUPS, TOPPINGS, TOP_NAME, TOP_EQ, GROUPS, ING, EQ, TASTE_AXES, TASTE_NAME, costOf, suggestPrice, validRecipe } from '../data.js';
+import { setMenuDrink, hasEq } from '../state.js';
 import { profileOf, ratingsOf, starsFor, commentFor, nameIdeas, COMMENT, fairPrice } from '../taste.js';
 import { drawHud, hudButtons, hudClick } from '../hud.js';
 import { owns } from '../kop.js';
@@ -18,8 +18,8 @@ const BASE_NAME = { bonor: 'Espresso', kakao: 'Kakao', te: 'Te' };
 export function makeDesigner(G, { slot = 0 } = {}) {
   const s = G.save;
   const old = s.menu[slot];
-  const p = old ? { name: old.name, base: old.base, milk: !!old.milk, syrup: old.syrup || null, top: old.top || null, price: old.price }
-    : { name: '', base: 'bonor', milk: true, syrup: null, top: null, price: 0 };
+  const p = old ? { name: old.name, base: old.base, milk: !!old.milk, syrup: old.syrup || null, top: old.top || null, ice: !!old.ice, price: old.price }
+    : { name: '', base: 'bonor', milk: true, syrup: null, top: null, ice: false, price: 0 };
   let ideas = nameIdeas(p), ideaIx = 0, named = !!old, priced = !!old;
   if (!named) p.name = t(ideas[0]);
   if (!priced) p.price = fairPrice(p);
@@ -46,13 +46,17 @@ export function makeDesigner(G, { slot = 0 } = {}) {
     play('pour'); G.st8?.('provsmak');
   }
   const chip = (ctx, id, x, y, w, h, label, on, o = {}) => btn(ctx, id, x, y, w, h, label, { style: 'paper', font: SMALL, sel: on, ...o });
-  // en sirap/topping går att välja? → null, eller varför inte ('stage' | 'kop' | 'konst')
+  // en bas/sirap/topping går att välja? → null, eller varför inte ('stage' | 'eq' | 'kop' | 'konst')
+  // (Carl 13 dec: «när de är köpta ska man kunna designa menyval runt dem»)
+  const eqFor = (id) => ING[id]?.eq || TOP_EQ[id] || null;
   function why(id) {
     if (ING[id]?.stage > s.stage) return 'stage';
+    if (!hasEq(s, eqFor(id))) return 'eq';
     if (ING[id]?.kop && !owns(ING[id].kop)) return 'kop';
-    if (id === 'konst' && !(p.base === 'bonor' && p.milk)) return 'konst';
+    if (id === 'konst' && !(p.base === 'bonor' && p.milk && !p.ice)) return 'konst';
     return null;
   }
+  const needEq = (id) => { const e = EQ[eqFor(id)]; play('fel'); say(t('Köp {0} under Utrustning', t(e.name))); };
 
   return {
     name: 'designer',
@@ -101,10 +105,11 @@ export function makeDesigner(G, { slot = 0 } = {}) {
 
       // ---------- höger: valen ----------
       txt(ctx, t('Bas'), 166, 22, '#3a2414');
-      BASES.forEach((id, i) => chip(ctx, 'base:' + id, 166 + i * 72, 29, 69, 14, t(BASE_NAME[id]), p.base === id, { icon: ingIcon(id), data: id }));
+      BASES.forEach((id, i) => chip(ctx, 'base:' + id, 166 + i * 72, 29, 69, 14, t(BASE_NAME[id]), p.base === id, { icon: why(id) ? ICONS.lock : ingIcon(id), data: id }));
       txt(ctx, t('Mjölk'), 166, 47, '#3a2414');
-      chip(ctx, 'milk:0', 166, 54, 69, 14, t('Utan'), !p.milk, { data: false });
-      chip(ctx, 'milk:1', 238, 54, 69, 14, t('Ångad mjölk'), p.milk, { icon: ingIcon('mjolk'), data: true });
+      chip(ctx, 'milk:0', 166, 54, 50, 14, t('Utan'), !p.milk, { data: false });
+      chip(ctx, 'milk:1', 219, 54, 84, 14, t('Ångad mjölk'), p.milk, { icon: ingIcon('mjolk'), data: true });
+      if (s.stage >= ING.is.stage || hasEq(s, 'ismaskin')) chip(ctx, 'ice', 310, 54, 68, 14, t('Is'), !!p.ice, { icon: why('is') ? ICONS.lock : ingIcon('is') });
       txt(ctx, t('Sirap'), 166, 72, '#3a2414');
       [null, ...SYRUPS].forEach((id, i) => {
         const w = id ? 50 : 28, x = id ? 196 + (i - 1) * 46 : 166;
@@ -157,10 +162,12 @@ export function makeDesigner(G, { slot = 0 } = {}) {
       const id = r.id;
       if (hudClick(G, id)) return;
       if (id === '__disabled') { play('fel'); return; }
-      if (id.startsWith('base:')) { p.base = r.data; changed(); play('tap'); }
+      if (id.startsWith('base:')) { if (why(r.data) === 'eq') { needEq(r.data); return; } p.base = r.data; changed(); play('tap'); }
+      else if (id === 'ice') { if (why('is') === 'eq') { needEq('is'); return; } p.ice = !p.ice; changed(); play(p.ice ? 'click' : 'tap'); }
       else if (id.startsWith('milk:')) { p.milk = r.data; changed(); play(p.milk ? 'steam' : 'tap'); }
       else if (id.startsWith('syrup:') || id.startsWith('top:')) {
         const v = r.data, isTop = id.startsWith('top:'), no = v && why(v);
+        if (no === 'eq') { needEq(v); return; }
         if (no === 'kop') { play('fel'); G.butik.show('las', ING[v].kop); return; }
         if (no === 'stage') { play('fel'); say(t('Finns i Hörnkaféet')); return; }
         if (no === 'konst') { play('fel'); say(t('Lattekonst kräver espresso med mjölk')); return; }

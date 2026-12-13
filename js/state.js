@@ -3,7 +3,7 @@
 // sparfiler kan uppgraderas i migrate().
 import { FIRST_NAMES } from './core/people.js';
 import { owns } from './kop.js';
-import { START, STAGES, HIRE_RULE, ING, INGREDIENTS, PASTRIES, PACK, PASTRY_PACK, MENU_MAX, SLOT_PRICES, needsOf, recipeKey } from './data.js';
+import { START, STAGES, HIRE_RULE, ING, INGREDIENTS, PASTRIES, PASTRY, PACK, TRAY, MENU_MAX, SLOT_PRICES, EQ, ROLE, ROLES, needsOf, recipeKey, eqOf } from './data.js';
 
 export const SAVE_KEY = 'cafetycoon.save';
 export const SAVE_V = 1;
@@ -23,7 +23,9 @@ export function newGame() {
     phase: 'day',                 // 'day' = nästa dag väntar, 'evening' = kvällsmenyn efter en dag
     cash: START.cash,
     stage: 1,
-    stock: { ...START.stock },
+    stock: { ...Object.fromEntries([...INGREDIENTS, ...PASTRIES].map((i) => [i.id, 0])), ...START.stock },
+    monter: [...START.monter],    // bakverken i glasmontern (ett fack var)
+    equip: {},                    // köpt utrustning { id: true }
     menu: START.menu.map((p) => ({ ...p, id: newId() })),
     happyTotal: 0,
     guestsTotal: 0,
@@ -41,6 +43,13 @@ export function newGame() {
 export function migrate(s) {
   if (!s || typeof s !== 'object') return null;
   if (!s.v) s.v = 1;
+  // sparfiler från före utrustningen (13 dec): behåll det som syntes i köket då
+  if (!s.equip) {
+    s.equip = { vattenkokare: true, kryddhylla: true, lattekannor: true };
+    if (s.stage >= 2) { s.equip.siraphylla = true; s.equip.graddsifon = true; }
+    for (const d of s.menu || []) for (const e of eqOf(d)) s.equip[e] = true;
+  }
+  if (!s.monter) s.monter = (s.stage >= 2 ? ['bulle', 'kladd', 'prinsess'] : ['bulle']);
   const base = newGame();
   for (const k of Object.keys(base)) if (s[k] === undefined) s[k] = base[k];
   for (const i of [...INGREDIENTS, ...PASTRIES]) if (typeof s.stock[i.id] !== 'number') s.stock[i.id] = 0;
@@ -78,11 +87,44 @@ export function buyMenuSlot(s) {
   return true;
 }
 
-// ---------- grossisten och bageriet ----------
-const PAST = Object.fromEntries(PASTRIES.map((p) => [p.id, p]));
-export const isPastry = (id) => !!PAST[id];
-export const packSize = (id) => (PAST[id] ? PASTRY_PACK : PACK);
-export const packPrice = (id) => (PAST[id] ? PAST[id].cost * PASTRY_PACK : ING[id].cost * PACK);
+// ---------- utrustningen ----------
+export const hasEq = (s, id) => !id || !!(s.equip && s.equip[id]);
+export function buyEquip(s, id) {
+  const e = EQ[id];
+  if (!e || hasEq(s, id) || e.stage > s.stage || s.cash < e.price) return false;
+  s.cash -= e.price;
+  s.equip[id] = true;
+  return true;
+}
+// råvaran går att köpa och använda här (rätt lokal och utrustningen finns)
+export const ingHere = (s, id) => !!ING[id] && ING[id].stage <= s.stage && hasEq(s, ING[id].eq);
+
+// ---------- bakverken ----------
+// konditorn (personal) gör tårtorna; ugnen och grillen är utrustning
+export const hasStaff = (s, role) => s.staff.some((e) => e.role === role);
+export function pastryOk(s, id) {
+  const p = PASTRY[id];
+  if (!p || p.stage > s.stage) return false;
+  if (p.src === 'ugn') return hasEq(s, 'bakugn');
+  if (p.src === 'grill') return hasEq(s, 'grill');
+  if (p.src === 'konditor') return hasStaff(s, 'konditor');
+  return false;
+}
+export const monterSize = (s) => stageOf(s).pastries;
+// bakverken i montern här (toast görs på beställning och står aldrig i montern)
+export const pastriesHere = (s) => (s.monter || []).slice(0, monterSize(s)).map((id) => PASTRY[id]).filter((p) => p && p.stage <= s.stage);
+export function toggleMonter(s, id) {
+  const i = s.monter.indexOf(id);
+  if (i >= 0) { s.monter.splice(i, 1); return true; }
+  if (s.monter.length >= monterSize(s) || !PASTRY[id] || PASTRY[id].src === 'grill') return false;
+  s.monter.push(id);
+  return true;
+}
+
+// ---------- grossisten ----------
+export const isPastry = (id) => !!PASTRY[id];
+export const packSize = (id) => (ING[id]?.kind === 'deg' ? TRAY : PACK);
+export const packPrice = (id) => ING[id].cost * packSize(id);
 export function buy(s, id, packs = 1) {
   const price = packPrice(id) * packs;
   if (s.cash < price) return false;
@@ -96,12 +138,17 @@ export function menuIngredients(s) {
   for (const p of s.menu) needsOf(p).forEach((id) => set.add(id));
   return set;
 }
-// Bakverken som säljs i den här lokalen
-export const pastriesHere = (s) => PASTRIES.filter((p) => p.stage <= s.stage);
-// Fyll på allt menyn behöver till minst `goal` portioner, och montern till minst 6 – så långt kassan räcker
+// Degarna montern och grillen behöver (två plåtar per sort i ugnen, ett paket toast)
+export function doughsNeeded(s) {
+  const out = [];
+  for (const p of pastriesHere(s)) if (p.src === 'ugn' && pastryOk(s, p.id)) out.push([p.deg, 2 * TRAY]);
+  if (hasEq(s, 'grill')) out.push(['toastpaket', TRAY]);
+  return out;
+}
+// Fyll på allt menyn behöver till minst `goal` portioner, och degarna – så långt kassan räcker
 export function restockAll(s, goal = 20) {
   let spent = 0;
-  const want = [...[...menuIngredients(s)].map((id) => [id, goal]), ...pastriesHere(s).map((p) => [p.id, 6])];
+  const want = [...[...menuIngredients(s)].map((id) => [id, goal]), ...doughsNeeded(s)];
   for (const [id, g] of want) {
     while ((s.stock[id] || 0) < g && s.cash >= packPrice(id)) { spent += packPrice(id); buy(s, id); }
   }
@@ -115,6 +162,7 @@ export function setMenuDrink(s, slot, p) {
   const dup = s.menu.findIndex((q, i) => i !== slot && recipeKey(q) === key);
   if (dup >= 0) return 'dup';
   const entry = { id: s.menu[slot]?.id || newId(), name: p.name, base: p.base, milk: !!p.milk, syrup: p.syrup || null, top: p.top || null, price: p.price };
+  if (p.ice) entry.ice = true;
   if (slot >= s.menu.length) s.menu.push(entry); else s.menu[slot] = entry;
   return 'ok';
 }
@@ -127,13 +175,14 @@ export function endDay(s, res) {
   const wages = s.staff.reduce((a, e) => a + e.wage, 0);
   const row = {
     day: s.day, stage: s.stage, guests: res.guests, happy: res.happy, left: res.left, wrong: res.wrong || 0, closed: res.closed || 0,
-    revenue: res.revenue, tips: res.tips, used: res.used, rent: st.rent, wages,
+    revenue: res.revenue, tips: res.tips, used: res.used + (res.spent || 0), rent: st.rent, wages,
   };
   row.profit = row.revenue + row.tips - row.used - row.rent - row.wages;
   row.stars = dayStars(row);
   if (row.stars === 5) s.fiveStarDays = (s.fiveStarDays || 0) + 1;
   s.stock = { ...res.stock };
-  s.cash += row.revenue + row.tips - row.rent - row.wages;
+  // spent = det som köptes under dagen (konditorns råvaror)
+  s.cash += row.revenue + row.tips - row.rent - row.wages - (res.spent || 0);
   s.happyTotal += res.happy;
   s.guestsTotal += res.guests;
   s.history.push(row);
@@ -170,18 +219,28 @@ export function upgradeStage(s) {
 
 // ---------- personalen ----------
 // Tre sökande ur sparfilens frö (samma kort tills någon anställs). look = frö till makeLook.
-export function applicants(s) {
+export function applicants(s, role = nextRole(s)?.id || 'kassor') {
   const rng = seedRng(s.seed + 977 * (s.staff.length + 1));
-  const out = [];
+  const out = [], extra = ROLE[role]?.wage || 0;
   for (let i = 0; i < 3; i++) {
     const speed = 1 + Math.floor(rng() * 5), friendly = 1 + Math.floor(rng() * 5);
-    const wage = Math.round((55 + 9 * (speed + friendly) + rng() * 15) / 5) * 5;
-    // tre olika namn (förr kunde två kort heta Kalle, 12-13)
+    const wage = Math.round((55 + extra + 9 * (speed + friendly) + rng() * 15) / 5) * 5;
+    // tre olika namn, och inte samma namn som någon som redan jobbar här
+    const taken = (ix) => out.some((o) => o.nameIx % FIRST_NAMES.length === ix % FIRST_NAMES.length) || s.staff.some((e) => e.nameIx % FIRST_NAMES.length === ix % FIRST_NAMES.length);
     let nameIx = Math.floor(rng() * 1e6);
-    for (let k = 0; k < 20 && out.some((o) => o.nameIx % FIRST_NAMES.length === nameIx % FIRST_NAMES.length); k++) nameIx = Math.floor(rng() * 1e6);
-    out.push({ id: 'a' + i, role: 'kassor', nameIx, lookSeed: Math.floor(rng() * 0x7fffffff), speed, friendly, wage });
+    for (let k = 0; k < 30 && taken(nameIx); k++) nameIx = Math.floor(rng() * 1e6);
+    out.push({ id: 'a' + i, role, nameIx, lookSeed: Math.floor(rng() * 0x7fffffff), speed, friendly, wage });
   }
   return out;
+}
+// Nästa roll i personaltrappan (null = alla är anställda)
+export const nextRole = (s) => ROLES.find((r) => !hasStaff(s, r.id)) || null;
+// Kan nästa roll anställas nu? → null eller varför inte ('stage' | 'eq')
+export function roleBlock(s, r) {
+  if (!r) return 'alla';
+  if (r.stage > s.stage) return 'stage';
+  if (r.eq && !hasEq(s, r.eq)) return 'eq';
+  return null;
 }
 export const weekWage = (wage) => wage * 7;
 // Första lokalen (Kaffeluckan) är alltid solo: där kan man inte anställa alls.
@@ -205,8 +264,9 @@ export function hireMeters(s) {
   };
 }
 export function hire(s, a) {
-  const m = hireMeters(s);
-  if (!m.open || m.full) return false;
+  if (hasStaff(s, a.role)) return false;
+  if (a.role === 'kassor') { const m = hireMeters(s); if (!m.open) return false; }
+  else if (nextRole(s)?.id !== a.role || roleBlock(s, ROLE[a.role])) return false;
   if (s.cash < HIRE_RULE.weeks * weekWage(a.wage)) return false;
   s.staff.push({ ...a, id: newId(), hiredDay: s.day });
   return true;

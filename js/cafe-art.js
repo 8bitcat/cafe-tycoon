@@ -100,6 +100,7 @@ const KANEL_DOTS = [[4, 1], [7, 2], [3, 3], [8, 3], [5, 4], [9, 4], [6, 5]];
 
 // Recept → kärlets rader och palett. d = { base, milk, syrup, top }; base = null → tom kopp.
 function cupRows(d) {
+  if (d.ice && d.base && EXTRA.glassRows) return EXTRA.glassRows(d);   // isdrycker i högt glas
   const mug = d.base === 'kakao' || d.base === 'te';
   const rim = mug ? 'E' : 'W';
   let rows = (mug ? MUG_ROWS : CUP_ROWS).slice();
@@ -123,7 +124,7 @@ function cupRows(d) {
   if (d.syrup) { pal.S = SYRUP_COL[d.syrup] || 0xf0dc8a; rows[6] = rows[6].replace(/R/g, 'S'); }
   return { rows, pal };
 }
-export const drinkKey = (d) => (d ? `${d.base || '-'}|${d.milk ? 1 : 0}|${d.syrup || '-'}|${d.top || '-'}` : 'tom');
+export const drinkKey = (d) => (d ? `${d.base || '-'}|${d.milk ? 1 : 0}|${d.syrup || '-'}|${d.top || '-'}${d.ice ? '|is' : ''}` : 'tom');
 export function drinkSprite(d) { return cached('dr|' + drinkKey(d), () => { const { rows, pal } = cupRows(d || {}); return mapSprite(rows, pal); }); }
 // i designern: samma kopp i dubbel storlek (heltalsskala)
 export function drinkSpriteBig(d, k = 3) {
@@ -152,7 +153,10 @@ const PASTRY_SPR = {
     map: ['....rRr....', '...lrRRl...', '..GHGrGGG..', '.HGsGGGsGg.', 'GHGGGsGGGGg', 'GGsGGGGGsgg', 'gGGGGGGGGge', '.eggggggge.', 'DddddddddD.'],
   },
 };
-export function pastrySprite(id) { return cached('pa|' + id, () => mapSprite(PASTRY_SPR[id].map, PASTRY_SPR[id].pal)); }
+// Det nya från 13 dec (kringla, croissant, toast, chokladtårta, degar, isglaset) ligger i utrustning-art.js och
+// registreras här av cafe-room.js – så slipper modulerna importera varandra i en ring.
+export const EXTRA = { pastry: {}, icon: {}, glassRows: null };
+export function pastrySprite(id) { const d = PASTRY_SPR[id] || EXTRA.pastry[id] || PASTRY_SPR.bulle; return cached('pa|' + id, () => mapSprite(d.map, d.pal)); }
 // litet assiettfat till bakverken (sista raden = skugga)
 const PLATE_S = ['.ooooooooooo.', 'orwwwwwwwwwro', '.ouuuuuuuuuo.', '..sssssssss..'];
 const PLATE_PAL = { o: 0x6e7684, r: 0xd6dce4, w: 0xfdfcf8, u: 0xaeb6c2, s: 'rgba(30,18,34,0.32)' };
@@ -205,8 +209,8 @@ const ING_ICON = {
 };
 for (const [id, col] of Object.entries(SYRUP_COL)) ING_ICON[id] = [['.a.', '.a.', 'bbb', 'bcb', 'bcb', 'bbb'], { a: 0x1e1e22, b: col, c: 0xfaf6ee }];
 export function ingIcon(id) {
-  if (PASTRY_SPR[id]) return pastrySprite(id);
-  const d = ING_ICON[id];
+  if (PASTRY_SPR[id] || EXTRA.pastry[id]) return pastrySprite(id);
+  const d = ING_ICON[id] || EXTRA.icon[id];
   if (!d) return cached('ic|?', () => newCanvas(1, 1));
   return cached('ic|' + id, () => mapSprite(d[0], d[1]));
 }

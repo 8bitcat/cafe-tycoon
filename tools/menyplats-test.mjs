@@ -42,7 +42,7 @@ await page.screenshot({ path: 'shots/menyplats-2-fem.png' });
 await klick(...cell(5));
 s = await st(); ok(s.extra === 3 && s.cash === 0, `tredje platsen kostar 5 000 kr (kassa ${s.cash})`);
 // nu 6 platser + köprutan = 7 celler → två sidor
-await klick(X0 + 268, Y0 + 8);
+await klick(X0 + 270, Y0 + 172);
 await wait(150);
 await page.screenshot({ path: 'shots/menyplats-3-sida2.png' });
 await klick(...cell(6));

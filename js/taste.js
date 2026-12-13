@@ -11,6 +11,7 @@ export function profileOf(d) {
   if (d.syrup) { add(ING[d.syrup].taste); P[1] -= 0.4; }
   if (d.top === 'konst') add(KONST_TASTE);
   else if (d.top) add(ING[d.top].taste);
+  if (d.ice) { add(ING.is.taste); P[1] -= 0.3; }
   return P.map((v) => Math.max(0, v));
 }
 const sat = (v) => (Math.min(v, 3.4) - 1) / 1.5;
@@ -29,6 +30,9 @@ export function rateFor(d, gid, price = d.price) {
   if (d.base === 'kakao' && !d.milk) { s -= 0.8; why.push([1.0, 'vattnig']); }
   if (extras === 0 && d.base !== 'bonor') { s -= 0.3; why.push([0.5, 'trakig']); }
   if (d.top === 'konst') why.push([0.45, 'vacker']);
+  // isdrycker: studenterna älskar dem, pensionärerna vill ha det varmt
+  if (d.ice && gid === 'studenter') { s += 0.5; why.push([0.5, 'svalt']); }
+  if (d.ice && gid === 'pensionarer') { s -= 0.6; why.push([0.8, 'kallt']); }
   if (P[3] > 1.2 && g.like[3] > 0.5) why.push([0.45, 'kryddig']);
   const delta = (price - g.budget) / g.budget;
   if (delta > 0) { s -= delta * 3.2; if (delta > 0.2) why.push([0.6 + delta * 2, 'dyr']); }
@@ -41,7 +45,7 @@ export const ratingsOf = (d, price) => Object.fromEntries(GROUPS.map((g) => [g.i
 // Provpanelens kommentar (en nyckel som översätts)
 export function commentFor(d, gid, price, rng = Math.random) {
   const r = rateFor(d, gid, price), st = Math.round(r.v);
-  const POS = ['vacker', 'kryddig', 'billig'];
+  const POS = ['vacker', 'kryddig', 'billig', 'svalt'];
   const neg = r.why.filter(([, k]) => !POS.includes(k)).sort((a, b) => b[0] - a[0]);
   if (st <= 3 && neg.length) return 'k_' + neg[0][1];
   const pos = r.why.find(([, k]) => POS.includes(k));
@@ -56,12 +60,20 @@ export const COMMENT = {
   k_vattnig: 'Vattnig utan mjölk.', k_trakig: 'Lite tråkig.', k_vacker: 'Så vacker kopp!', k_kryddig: 'Härligt kryddig!',
   k_dyr: 'För dyr.', k_billig: 'Billig och god!', k_barnen: 'Barnen älskar den!', k_basta: 'Bästa på länge!', k_mums: 'Mums!',
   k_god: 'God!', k_godig: 'Riktigt god.', k_okej: 'Helt okej.', k_nej: 'Nej tack.',
+  k_svalt: 'Skönt svalt!', k_kallt: 'För kallt för mig.',
 };
 
 // Namnförslag ur receptet (klassiker först). Returnerar svenska namn; i18n översätter.
 export function nameIdeas(d) {
   const out = [];
   const b = d.base, m = !!d.milk, sy = d.syrup, tp = d.top;
+  if (d.ice) {
+    if (b === 'bonor') out.push(m ? (sy === 'karamell' ? 'Iskaramellatte' : sy === 'vanilj' ? 'Isvaniljlatte' : 'Islatte') : 'Iskaffe');
+    else if (b === 'kakao') out.push(tp === 'gradde' ? 'Chokladfrappé' : 'Iskakao');
+    else out.push(m ? 'Iste latte' : 'Iste');
+    out.push('Sommarkoppen', 'Kall special');
+    return [...new Set(out)];
+  }
   if (b === 'bonor') {
     if (!m && !sy && !tp) out.push('Espresso');
     if (!m && tp === 'gradde' && !sy) out.push('Wienerkaffe');
