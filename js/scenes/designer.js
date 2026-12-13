@@ -7,7 +7,7 @@ import { ui, btn, txt, tw, fit, card, oak, stars, groupIcon, toast, ICONS, GOLD,
 import { drinkSprite, drinkSpriteBig, ingIcon, bubble } from '../cafe-art.js';
 import { BASES, SYRUPS, TOPPINGS, TOP_NAME, GROUPS, ING, TASTE_AXES, TASTE_NAME, costOf, suggestPrice, validRecipe } from '../data.js';
 import { setMenuDrink } from '../state.js';
-import { profileOf, ratingsOf, starsFor, commentFor, nameIdeas, COMMENT } from '../taste.js';
+import { profileOf, ratingsOf, starsFor, commentFor, nameIdeas, COMMENT, fairPrice } from '../taste.js';
 import { drawHud, hudButtons, hudClick } from '../hud.js';
 import { owns } from '../kop.js';
 import { play } from '../sound.js';
@@ -22,14 +22,14 @@ export function makeDesigner(G, { slot = 0 } = {}) {
     : { name: '', base: 'bonor', milk: true, syrup: null, top: null, price: 0 };
   let ideas = nameIdeas(p), ideaIx = 0, named = !!old, priced = !!old;
   if (!named) p.name = t(ideas[0]);
-  if (!priced) p.price = suggestPrice(p);
+  if (!priced) p.price = fairPrice(p);
   let panel = null, flash = null, flashT = 0, tm = 0, editing = false;
   const say = (m) => { flash = m; flashT = 2.4; };
   function changed() {
     if (!validRecipe(p)) p.top = null;
     ideas = nameIdeas(p);
     if (!named) { ideaIx = 0; p.name = t(ideas[0]); }
-    if (!priced) p.price = suggestPrice(p);
+    if (!priced) p.price = fairPrice(p);
     panel = null;
   }
   function tasterLook(gid, seed) {
@@ -79,7 +79,7 @@ export function makeDesigner(G, { slot = 0 } = {}) {
       card(ctx, 49, 92, 50, 16, { tape: false, line: false, tint: 0xf4e4c4 });
       txt(ctx, kr(p.price), 74, 97, ESPRESSO, { font: BIG, align: 'center' });
       btn(ctx, 'pplus', 102, 92, 16, 16, '', { style: 'main', icon: ICONS.plus });
-      const sug = suggestPrice(p);
+      const sug = fairPrice(p);
       btn(ctx, 'psug', 122, 92, 36, 16, t('Förslag'), { style: 'paper', font: SMALL, sel: p.price === sug });
       const cost = costOf(p);
       txt(ctx, t('Råvaror {0} · förslag {1}', kr(cost), kr(sug)), 8, 113, '#3a2414');
@@ -172,7 +172,7 @@ export function makeDesigner(G, { slot = 0 } = {}) {
         G.editText(p.name, 14, (v) => { p.name = v; named = true; }, () => { editing = false; if (!p.name.trim()) { named = false; changed(); } });
       } else if (id === 'pminus') { p.price = Math.max(10, p.price - 5); priced = true; panel = null; play('tap'); }
       else if (id === 'pplus') { p.price = Math.min(200, p.price + 5); priced = true; panel = null; play('tap'); }
-      else if (id === 'psug') { p.price = suggestPrice(p); priced = false; panel = null; play('tap'); }
+      else if (id === 'psug') { p.price = fairPrice(p); priced = false; panel = null; play('tap'); }
       else if (id === 'panel') runPanel();
       else if (id === 'closepanel') panel = null;
       else if (id === 'cancel') { play('click'); G.goto('evening', { tab: 'meny' }); }

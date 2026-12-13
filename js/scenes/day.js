@@ -17,6 +17,7 @@ import { stageOf as stageInfo, endDay, seedRng, pastriesHere } from '../state.js
 import { starsFor } from '../taste.js';
 import { drawHud, hudButtons, hudClick } from '../hud.js';
 import { owns } from '../kop.js';
+import { goldCup } from '../butik.js';
 import { play } from '../sound.js';
 import { t, kr } from '../i18n.js';
 import { txt } from '../ui.js';
@@ -673,6 +674,8 @@ export function makeDay(G) {
       drawClock(ctx);
       [...customers].sort((a, b) => a.y - b.y || a.x - b.x).forEach((k) => drawCustomer(ctx, k));
       ctx.drawImage(L.counter, 0, 0);
+      // Startpaketets guldkopp står på disken bredvid kortterminalen (köpet lovar den, Apple 3.1.1)
+      if (owns('starter') || owns('allt')) { const gc = goldCup(); ctx.drawImage(gc, 118, 90 - gc.height); }
       drawMonter(ctx);
       ctx.drawImage(L.glass, 0, 0);
       drawMachineLive(ctx);

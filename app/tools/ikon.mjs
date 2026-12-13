@@ -1,4 +1,4 @@
-// Appikonen och startbilden till Xcode-projektet, ritade med spelets egen pizza (js/pizza-art.js, samma
+// Appikonen och startbilden till Xcode-projektet, ritade med spelets egen latte (js/cafe-art.js drinkSpriteBig, samma
 // cafetycoon som i spelet) på en rödvit rutig duk. Ritas i 128×128 spelpixlar och förstoras 8× med heltal
 // (pixelskarpt). Sparas som RGB-PNG utan alfakanal (Apple nekar ikoner med alfa) med en egen liten PNG-kodare.
 //   node app/tools/ikon.mjs

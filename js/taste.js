@@ -1,6 +1,6 @@
 // Smakprofil → betyg per kundgrupp, provpanelens kommentarer och namnförslag.
 // Ingen DOM här (Node-testerna läser filen också).
-import { ING, GROUPS, GROUP, KONST_TASTE } from './data.js';
+import { ING, GROUPS, GROUP, KONST_TASTE, costOf, suggestPrice } from './data.js';
 
 // Dryckens smakprofil: basen, mjölken (som mildrar det beska), sirapen och toppingen
 export function profileOf(d) {
@@ -83,4 +83,12 @@ export function nameIdeas(d) {
   }
   out.push('Husets special', 'Morgonkoppen', 'Hörnets favorit');
   return [...new Set(out)];
+}
+
+// Prisförslaget («Förslag»-knappen): råvarupåslaget från data.js, men aldrig så dyrt att gruppen som tycker bäst om
+// drycken säger «för dyr». Tak = den gruppens budget + 15 %, avrundat nedåt till hela femmor.
+export function fairPrice(d) {
+  const best = GROUPS.reduce((a, g) => (rateFor(d, g.id, g.budget).v > rateFor(d, a.id, a.budget).v ? g : a), GROUPS[0]);
+  const cap = Math.floor((best.budget * 1.15) / 5) * 5;
+  return Math.max(Math.ceil((costOf(d) + 8) / 5) * 5, Math.min(suggestPrice(d), cap));
 }

@@ -15,3 +15,9 @@
 - 2026-12-13 Balans efter speltest (skicklig ensam barista, riktiga klick, realtid): Kaffeluckan 21 gäster/dag och ca 580 kr vinst/dag → Hörnkaféet kostar 3 000 kr och 100 nöjda gäster (ca 5 dagar för en van spelare, i stället för 2–3). Hörnkaféet 19–20 gäster/dag ensam → anställ kräver snitt 18 gäster/dag.
 - 2026-12-13 Bash `mkdir` i projektmappen hängde sig två gånger; filer skapas i stället med Write/node. Ingen påverkan på spelet.
 - 2026-12-13 App-skalet: pizzaspelets pågående (ej committade) hemmabygge med push + köp (ios-linux/, AppDelegate, entitlements, plugins) kopierades och döptes om. Pizzaspelets mapp rördes inte.
+- 2026-12-13 Prisförslaget i designern («Förslag») tak = budgeten för den grupp som gillar drycken bäst + 15 % (js/taste.js fairPrice). Det gamla påslaget gav 55:- för en sirap-latte med grädde, och alla grupper svarade «för dyr». Nu 40:-, och gruppen som gillar den bäst ger 4–5★.
+- 2026-12-13 Startpaketets guldkopp ritas nu på disken i dagscenen (bredvid kortterminalen) för den som har Startpaketet eller Allt – köpet lovar en guldkopp, och den måste synas i spelet (Apple 3.1.1/2.3).
+- 2026-12-13 App Privacy: bara statistiken (PRODUCT_INTERACTION + DEVICE_ID, ANALYTICS, inte kopplat). Pushkoden räknas inte som Device ID (samma bedömning som mobilfabriken/apple-privacy.rb).
+- 2026-12-13 Köpen i ASC: sju produkter som i js/kop.js (Allt $3.99, Startpaket/Gourmetsirap/Menyplatser $1.99, kassapåsar $1.99/$3.99/$9.99), basland USA, alla länder utom Kina, granskningsbild = butiken på engelska (tools/iap-bild.mjs).
+- 2026-12-13 Repot 8bitcat/cafe-tycoon publikt med GitHub Pages (som pixel-pizza) – privacy.html och version.json behöver en öppen adress.
+- 2026-12-13 Bash-kommandon som «hängde» berodde på en överbelastad dator (många parallella sessioner) och en trasig halvinstallerad node_modules i server/; ominstallerat från noll.
