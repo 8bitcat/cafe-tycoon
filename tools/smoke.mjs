@@ -3,7 +3,7 @@
 import { chromium } from 'playwright';
 import fs from 'node:fs';
 import { startServer } from './serve.mjs';
-const PORT = 8975;
+const PORT = +process.env.PORT || 8975;
 const en = process.argv.includes('--en');
 fs.mkdirSync('shots', { recursive: true });
 const srv = await startServer(PORT);

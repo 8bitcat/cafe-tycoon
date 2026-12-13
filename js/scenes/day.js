@@ -19,9 +19,10 @@ import { starsFor } from '../taste.js';
 import { drawHud, hudButtons, hudClick } from '../hud.js';
 import { owns } from '../kop.js';
 import { goldCup } from '../butik.js';
-import { play } from '../sound.js';
+import { play as playRaw } from '../sound.js';
 import { t, kr } from '../i18n.js';
-import { txt } from '../ui.js';
+import { txt, btn, fit, ui, ICONS, GOLD } from '../ui.js';
+import { DEMO_KOD } from '../config.js';
 import { makeReactions } from '../reaktioner.js';
 
 const LAST_ORDER = 15;   // sekunder före stängning då inga nya gäster kommer in
@@ -53,8 +54,15 @@ export const nameOf = (ix) => FIRST_NAMES[ix % FIRST_NAMES.length];
 // dryckens namn i handen: menyns namn om koppen är en menydryck
 const sameDrink = (cup, d) => !!cup && !!d && recipeKey({ ...cup, milk: !!cup.milk }) === recipeKey(d);
 
-export function makeDay(G) {
-  const s = G.save, st = stageInfo(s), stageN = s.stage;
+export function makeDay(G, opts = {}) {
+  // besok = vi är hos en vän (flerspelarsidan): värdens sparfil, ingen egen simulering, inget sparas
+  const besok = opts.besok || null;
+  // demo = demovännen (js/config.js DEMO_KOD): en lokal värddag på en låtsas-sparfil, värden är en bot
+  const demo = opts.demo || null, gast = besok || demo;
+  const s = besok ? besok.init.save : demo ? demo.save : G.save, st = stageInfo(s), stageN = s.stage;
+  // TILLSAMMANS: ljud, puffar, beställningar och reaktioner skickas vidare till besökarna (net.on när någon är inne)
+  const net = { on: false, ev: [] };
+  const play = (n, o) => { playRaw(n, o); if (net.on) net.ev.push(['s', n, o || 0]); };
   const menu = s.menu.map((d, i) => ({ ...d, i, key: recipeKey(d) }));
   const stock = { ...s.stock };
   const res = { guests: 0, happy: 0, left: 0, wrong: 0, closed: 0, revenue: 0, tips: 0, used: 0 };
@@ -80,7 +88,7 @@ export function makeDay(G) {
   const oven = { st: 'idle', t: 0, id: null, n: 0 }, grill = { st: 'idle', t: 0 };
   let tray = null;                                                    // { id, n } – en plåt på väg till montern
   const cakeIds = mon.filter((p) => p.src === 'konditor').map((p) => p.id);
-  const walker = createWalker({ top: 116, bottom: 197, left: 8, right: 376, spawn: [200, 152], speed: 92 });
+  let walker = createWalker({ top: 116, bottom: 197, left: 8, right: 376, spawn: [200, 152], speed: 92 });
   const obstacles = [
     [CRATES.x - 2, CRATES.y - 12, CRATES.x + 24, CRATES.y + 1],
     [BUCKET.x - 2, BUCKET.y - 10, BUCKET.x + 24, BUCKET.y + 1],
@@ -88,12 +96,13 @@ export function makeDay(G) {
   ];
   walker.setObstacles(obstacles);
   const pops = makePops();
+  { const add = pops.add; pops.add = (x, y, tx, c) => { add(x, y, tx, c); if (net.on) net.ev.push(['p', Math.round(x), Math.round(y), String(tx), c]); }; }
   let customers = [], tm = 0, seq = 0, custIn = 2.2;
   let cup = null, pastry = null, dose = false, busy = null, queued = null;
   let closing = false, doneT = 0, finished = false, outOfStockT = 0;
   const puffs = [], notes = [], talk = [];
   let noteIn = 0.6, wispIn = 2;
-  const tutorial = s.day <= 2;
+  const tutorial = s.day <= 2 && !gast;
 
   // ---------- kassören (Hörnkaféet, efter anställningen) ----------
   const staff = s.staff.find((e) => e.role === 'kassor');
@@ -115,6 +124,15 @@ export function makeDay(G) {
     if (tg.state === 'wait') return isText ? [tg.x, 32] : [tg.x + ((tg.pastry >= 0 ? 33 : 19) >> 1) + 8, 46];
     return [tg.x, tg.y - 37];
   });
+  // reaktionerna följer med till besökarna (målet som 'me', 'clerk', ['k', gästens id] eller ['c', personalens plats])
+  for (const fn of ['say', 'emote']) {
+    const f = R[fn];
+    R[fn] = (tg, a, o) => {
+      const r = f(tg, a, o);
+      if (net.on) { const ref = tg === 'me' || tg === 'clerk' ? tg : customers.includes(tg) ? ['k', tg.id] : crew.includes(tg) ? ['c', crew.indexOf(tg)] : null; if (ref) net.ev.push(['r', fn, ref, a, o || 0]); }
+      return r;
+    };
+  }
 
   // ---------- lagret ----------
   function reserved() {
@@ -241,6 +259,7 @@ export function makeDay(G) {
     const wait = talk.reduce((m, q) => Math.max(m, 2.1 - q.age), 0);
     const d = menu[k.wish];
     talk.push({ x: k.x, y: 22, age: -wait, txt: d.name.toUpperCase() + (k.pastry >= 0 ? ' + ' + t(PASTRIES[k.pastry].short).toUpperCase() : '') + '!' });
+    if (net.on) { const q = talk[talk.length - 1]; net.ev.push(['t', Math.round(q.x), q.txt, q.age]); }
   }
   function hint(s2, x, y = STN_Y) { say(x, y, s2, '#ffd23f'); play('miss'); }
   function startBusy(kind, dur, fin, extra = {}) { busy = { kind, t: 0, dur, fin, ...extra }; }
@@ -643,14 +662,14 @@ export function makeDay(G) {
   }
 
   // ---------- ritning av det som rör sig ----------
-  function drawMe(ctx) {
+  function drawMe(ctx, look = BARISTA_LOOK) {
     const walking = (walker.path.length > 0 || walker.keyMove) && !busy;
     const hold = !!cup || pastry !== null;
     let frame;
     if (busy) frame = 9;
     else if (hold) frame = walking ? [7, 9, 8, 9][Math.floor(tm * 8.5) % 4] : 9;
     else frame = walking ? WALK_SEQ[Math.floor(tm * 8.5) % 4] : (Math.sin(tm * 2) > 0.9 ? 4 : 0);
-    drawPerson(ctx, walker.px, walker.py, BARISTA_LOOK, walker.dir, frame);
+    drawPerson(ctx, walker.px, walker.py, look, walker.dir, frame);
   }
   function drawHeld(ctx) {
     const dir = walker.dir, px = Math.round(walker.px), hy = Math.round(walker.py) - 12;
@@ -889,6 +908,7 @@ export function makeDay(G) {
   function finish() {
     if (finished) return;
     finished = true;
+    if (demo) { G.goto('flerspelare', { msg: t('Bra bryggt! Dagen hos {0} är slut', demo.namn) }); return; }
     const row = endDay(s, { ...res, stock });
     G.persist();
     if (s.day === 2) { G.st8?.('intro_klar'); G.st8?.('dag_1_klar'); }
@@ -897,21 +917,26 @@ export function makeDay(G) {
     G.goto('evening', { row });
   }
 
+  // det som rör sig av sig självt (puffar, noter, prat, reaktioner): både hos värden och hos besökaren
+  function ambient(dt) {
+    pops.update(dt);
+    wispIn -= dt;
+    if (wispIn <= 0) { wispIn = 2.5 + Math.random() * 3; for (let i = 0; i < 4; i++) puffs.push({ x: WAND.x + (Math.random() * 2 | 0), y: 81 - i, vx: (Math.random() - 0.5) * 3, age: -i * 0.12, life: 1.3 }); }
+    for (const p of puffs) { p.age += dt; if (p.age > 0) { p.y -= 9 * dt; p.x += p.vx * dt + Math.sin(p.age * 6) * 0.08; } }
+    for (let i = puffs.length - 1; i >= 0; i--) if (puffs[i].age > puffs[i].life) puffs.splice(i, 1);
+    noteIn -= dt;
+    if (noteIn <= 0) { noteIn = 1.1 + Math.random(); notes.push({ x: RADIO.x + 4 + Math.random() * 4, y: RADIO.y - 4, age: 0, c: ['240,210,120', '250,170,200', '170,220,250'][(Math.random() * 3) | 0] }); }
+    for (const n of notes) { n.age += dt; n.y -= 7 * dt; n.x += Math.sin(n.age * 4) * 0.12; }
+    for (const q of talk) q.age += dt;
+    for (let i = talk.length - 1; i >= 0; i--) if (talk[i].age > 2.1) talk.splice(i, 1);
+    for (let i = notes.length - 1; i >= 0; i--) if (notes[i].age > 2.2) notes.splice(i, 1);
+    R.update(dt);
+  }
+
   const api = {
     name: 'day',
     update(dt) {
-      pops.update(dt);
-      wispIn -= dt;
-      if (wispIn <= 0) { wispIn = 2.5 + Math.random() * 3; for (let i = 0; i < 4; i++) puffs.push({ x: WAND.x + (Math.random() * 2 | 0), y: 81 - i, vx: (Math.random() - 0.5) * 3, age: -i * 0.12, life: 1.3 }); }
-      for (const p of puffs) { p.age += dt; if (p.age > 0) { p.y -= 9 * dt; p.x += p.vx * dt + Math.sin(p.age * 6) * 0.08; } }
-      for (let i = puffs.length - 1; i >= 0; i--) if (puffs[i].age > puffs[i].life) puffs.splice(i, 1);
-      noteIn -= dt;
-      if (noteIn <= 0) { noteIn = 1.1 + Math.random(); notes.push({ x: RADIO.x + 4 + Math.random() * 4, y: RADIO.y - 4, age: 0, c: ['240,210,120', '250,170,200', '170,220,250'][(Math.random() * 3) | 0] }); }
-      for (const n of notes) { n.age += dt; n.y -= 7 * dt; n.x += Math.sin(n.age * 4) * 0.12; }
-      for (const q of talk) q.age += dt;
-      for (let i = talk.length - 1; i >= 0; i--) if (talk[i].age > 2.1) talk.splice(i, 1);
-      for (let i = notes.length - 1; i >= 0; i--) if (notes[i].age > 2.2) notes.splice(i, 1);
-      R.update(dt);
+      ambient(dt);
       if (closing) {
         doneT += dt;
         for (const k of customers) { if (k.state === 'leave') k.x -= 44 * dt; else if (k.state === 'exit') k.x += 44 * dt; }
@@ -992,12 +1017,15 @@ export function makeDay(G) {
       ctx.drawImage(L.back, 0, 0);
       drawClock(ctx);
       [...customers].sort((a, b) => a.y - b.y || a.x - b.x).forEach((k) => drawCustomer(ctx, k));
+      // de som tittar in (främlingar): står längst till höger på gästernas sida
+      tittare.forEach((b, i) => { b.w.px = FW - 14 - i * 13; b.w.py = CUST_Y - 2; drawPerson(ctx, b.w.px, b.w.py, b.look, 'down', 0); });
       ctx.drawImage(L.counter, 0, 0);
       // Startpaketets guldkopp står på disken bredvid kortterminalen (köpet lovar den, Apple 3.1.1)
       if (owns('starter') || owns('allt')) { const gc = goldCup(); ctx.drawImage(gc, 118, 90 - gc.height); }
       drawMonter(ctx);
       ctx.drawImage(L.glass, 0, 0);
       drawMachineLive(ctx);
+      for (const b of others) if (b.busy) withB(b, () => drawMachineLive(ctx));
       drawServed(ctx);
       const list = [];
       const up = walker.dir === 'up';
@@ -1005,6 +1033,7 @@ export function makeDay(G) {
       list.push({ fy: walker.py + (up ? -0.01 : 0.01), draw: () => drawHeld(ctx) });
       if (clerk) list.push({ fy: clerk.w.py, draw: () => drawClerk(ctx) });
       for (const c of crew) list.push({ fy: c.w.py, draw: () => drawCrew(ctx, c) });
+      for (const b of others) list.push({ fy: b.w.py, draw: () => withB(b, () => { drawMe(ctx, b.look); drawHeld(ctx); }) });
       list.push({ fy: CRATES.y, draw: () => ctx.drawImage(L.crates, CRATES.x, CRATES.y - L.crates.height + 1) });
       list.push({ fy: BUCKET.y, draw: () => ctx.drawImage(L.bucket, BUCKET.x, BUCKET.y - L.bucket.height + 1) });
       if (L.rack) list.push({ fy: RACK.y, draw: () => ctx.drawImage(L.rack, RACK.x - 1, RACK.y - L.rack.height + 3) });
@@ -1014,6 +1043,7 @@ export function makeDay(G) {
       if (eq.grill) drawGrillLive(ctx, GRILL_X, 182, grill.st, grill.st === 'grilling' ? grill.t / GRILL : grill.st === 'ready' ? grill.t / GRILL_BURN : 1, tm);
       if (L.ice) drawIceLive(ctx, ICE.x + 2, ICE.y, !!(busy && busy.kind === 'is'), tm);
       drawBenchLive(ctx);
+      for (const b of others) if (b.busy) withB(b, () => drawBenchLive(ctx));
       drawStockTags(ctx);
       drawBubbles(ctx);
       R.draw(ctx, FW);
@@ -1021,7 +1051,7 @@ export function makeDay(G) {
       drawCupTag(ctx);
       if (tutorial && !closing) { const ns = nextStep(); if (ns) drawArrow(ctx, ns); }
       pops.draw(ctx);
-      if (tm < 8 && !closing) {
+      if (tm < 8 && !closing && !gast) {
         const s2 = t('Tryck på stationerna för att göra drycken - sedan på gästen!'), w = textW(SMALL, s2) + 8;
         ctx.globalAlpha = tm > 7 ? 8 - tm : 1;
         ctx.fillStyle = 'rgba(23,21,26,0.88)'; ctx.fillRect((FW - w) >> 1, 140, w, 10);
@@ -1029,7 +1059,9 @@ export function makeDay(G) {
         ctx.globalAlpha = 1;
       }
       drawHud(ctx, s, { clock: clockText(), right: 340 });
-      if (!closing) hudButtons(ctx, G, { pause: true });
+      if (!closing && !gast) hudButtons(ctx, G, { pause: true });
+      drawBadges(ctx);
+      if (gast && !closing) drawVisit(ctx);
       const f = Math.min(1, tm / DAY_SECONDS);
       ctx.fillStyle = '#3a2a20'; ctx.fillRect(0, 18, FW, 1);
       ctx.fillStyle = f > 0.85 ? '#ff6a4a' : '#ffd23f'; ctx.fillRect(0, 18, Math.round(FW * f), 1);
@@ -1081,6 +1113,300 @@ export function makeDay(G) {
     finishNow() { tm = DAY_SECONDS; },
     clerk: () => (clerk ? { st: clerk.st, x: Math.round(clerk.w.px), item: clerk.item } : null),
   };
-  spawn(true);   // en gäst står redan vid disken när dagen börjar
+  // ---------- TILLSAMMANS («Spela ihop», D:\GamesProjects\tycoon-samspel, förlagan är Pixel Pizza 0.3.0) ----------
+  // Carl 13 dec: «man kan vara två i samma ställe och ha det tillsammans … om man besöker cafét så ser man det från
+  // andra sidan och allt som händer i realtid». Värden kör dagen som vanligt; vännerna som kommer in får en egen barista
+  // i samma kafé (samma maskin, monter och gäster). Deras tryck kommer över rummet (server/src/rum.js) och körs med
+  // withB(), som byter in deras gångare, händer och pågående moment. Värden skickar läget tio gånger i sekunden;
+  // besökaren ritar bara det den får och simulerar ingenting. Främlingar (rollen gast) tittar in från gästernas sida.
+  const DIRS = ['down', 'up', 'left', 'right'];
+  const r1 = (v) => Math.round((v || 0) * 10) / 10;
+  const wOut = (W) => [Math.round(W.px), Math.round(W.py), Math.max(0, DIRS.indexOf(W.dir)), W.path.length > 0 || W.keyMove ? 1 : 0];
+  const cupOut = (c) => (c ? [c.base, c.milk ? 1 : 0, c.syrup || 0, c.top || 0, c.ice ? 1 : 0] : 0);
+  const cupIn = (a) => (a ? { base: a[0], milk: !!a[1], syrup: a[2] || null, top: a[3] || null, ice: !!a[4] } : null);
+  const busyOut = (b) => (b ? [b.kind, r1(b.t), r1(Math.min(b.dur, 99)), b.g || 0, b.id || 0, b.col || 0] : 0);
+  const busyIn = (a) => (a ? { kind: a[0], t: a[1], dur: a[2], g: a[3], id: a[4] || undefined, col: a[5], fin: () => {} } : null);
+  const handsOut = () => [cupOut(cup), pastry ?? -1, tray ? [tray.id, tray.n] : 0, busyOut(busy)];
+  function handsIn(a) { cup = cupIn(a[0]); pastry = a[1] >= 0 ? a[1] : null; tray = a[2] ? { id: a[2][0], n: a[2][1] } : null; busy = busyIn(a[3]); }
+  const others = [];   // de andra baristorna: { kod, namn, w, look, cup, pastry, busy, queued, tray }
+  const tittare = [];  // främlingar som tittar in: { kod, namn, look, w: { px, py } }
+  const myKod = G.V?.me?.()?.kod || null;
+  const hashKod = (kod, m) => [...String(kod)].reduce((a, c) => (a * m + c.charCodeAt(0)) >>> 0, 7);
+  const newTittare = (kod, namn) => ({ kod, namn: namn || '?', look: { ...makeLook(seedRng(hashKod(kod, 37))), kid: false }, w: { px: FW - 14, py: CUST_Y - 2, dir: 'down', path: [] } });
+  function friendLook(kod) {
+    const n = hashKod(kod, 31);
+    return { ...makeLook(seedRng(n)), kid: false, top: 'tee', shirt: ['#2f8f46', '#3a7bd5', '#b8462a', '#8a4ad0', '#e07a2a'][n % 5], accent: '#f4f1ea', hat: null, glasses: false, bag: null, phones: false, apron: true, build: 5, pants: '#2b2b30', shoes: '#1c1c1c' };
+  }
+  function newBarista(kod, namn, at = [230, 152]) {
+    const w = createWalker({ top: 116, bottom: 197, left: 8, right: 376, spawn: at, speed: 92 });
+    w.setObstacles(obstacles);
+    return { kod, namn: namn || '?', w, look: friendLook(kod), cup: null, pastry: null, busy: null, queued: null, tray: null };
+  }
+  // kör fn som baristan b (hennes gångare, händer och pågående moment)
+  function withB(b, fn) {
+    const sv = [walker, cup, pastry, busy, queued, tray];
+    walker = b.w; cup = b.cup; pastry = b.pastry; busy = b.busy; queued = b.queued; tray = b.tray;
+    try { return fn(); } finally { b.cup = cup; b.pastry = pastry; b.busy = busy; b.queued = queued; b.tray = tray; [walker, cup, pastry, busy, queued, tray] = sv; }
+  }
+  function tickBarista(dt) {   // inne i withB: momentet går klart, annars går hon
+    if (busy) { busy.t += dt; if (busy.t >= busy.dur) { const b = busy; busy = null; b.fin(); if (queued) { const q = queued; queued = null; handleDown(q[0], q[1]); } } }
+    else walker.update(dt);
+  }
+  // namnskyltarna: spelarikonen och namnet ovanför varje spelare. Tryck på en som inte är din vän → vänförfrågan
+  let badges = [];
+  function drawBadges(ctx) {
+    badges = [];
+    const list = [...(gast ? [{ kod: gast.kod, namn: gast.namn, w: walker, vard: true }] : []), ...others, ...tittare];
+    if (!list.length || closing) return;
+    const placed = [];
+    for (const b of list) {
+      const self = b.kod === myKod, van = self || (b.vard && !besok?.gast) || !!G.V?.arVan?.(b.kod);
+      const nm = self ? t('Du') : fit(b.namn, 60), w = textW(SMALL, nm) + 13 + (van ? 0 : 6);
+      const x = Math.max(1, Math.min(FW - w - 1, Math.round(b.w.px) - (w >> 1)));
+      let y = Math.max(20, Math.round(b.w.py) - 52);
+      while (placed.some((q) => x < q.x + q.w + 1 && q.x < x + w + 1 && Math.abs(q.y - y) < 11)) y -= 11;
+      placed.push({ x, y, w });
+      ctx.fillStyle = self ? 'rgba(80,60,10,.9)' : 'rgba(23,21,26,.88)'; ctx.fillRect(x, y, w, 10);
+      ctx.fillStyle = self ? GOLD : '#8ad8ff'; ctx.fillRect(x, y + 9, w, 1);
+      ctx.drawImage(ICONS.person, x + 2, y + 1);
+      ctxText(ctx, SMALL, nm, x + 10, y + 2, self ? GOLD : '#e8f6ff');
+      if (!van) ctx.drawImage(ICONS.plus, x + w - 6, y + 3);
+      if (!self) { badges.push({ x, y, w }); ui.add('spelare:' + b.kod, x, y - 1, w, 13, b); }
+    }
+  }
+  const badgeAt = (x, y) => badges.some((b) => x >= b.x && x < b.x + b.w && y >= b.y - 1 && y < b.y + 12);
+  function befriend(b) {
+    if (!G.V?.me?.()) return;
+    if (G.V.arVan(b.kod) || b.kod === DEMO_KOD) { pops.add(b.w?.px ?? FW >> 1, 150, t('{0} är din vän', b.namn), '#8ad8ff'); return; }
+    playRaw('click');
+    G.V.fraga(b.kod).then((j) => {
+      if (!j.ok) pops.add(FW >> 1, 150, t('Det gick inte just nu'), '#ff6a6a');
+      else { pops.add(FW >> 1, 150, j.vanner ? t('Ni är vänner nu: {0}', b.namn) : t('Förfrågan skickad till {0}', b.namn), '#8ee03c'); if (j.vanner) G.pushTill?.(); }
+    });
+  }
+
+  // ----- värden -----
+  let host = null;
+  function openRoom() {
+    if (besok || finished || !myKod) return;
+    const conn = G.V.rum(myKod, {
+      msg: hostMsg,
+      stangd: (why) => {
+        if (!host || host.conn !== conn) return;
+        host.conn = null; others.length = 0; tittare.length = 0; net.on = false;
+        if (!host.left && why !== 'ersatt') setTimeout(() => { if (host && !host.left && !host.conn) openRoom(); }, 4000);
+      },
+    });
+    if (!conn) return;
+    host = host || { left: false, sendT: 0, lookT: 0, looks: new Set() };
+    host.conn = conn;
+  }
+  function sendInit() {
+    host?.conn?.send({ t: 'init', save: { ...s, history: [] } });
+    host.looks.clear();
+  }
+  const keyTap = () => handleDown(Math.round(walker.px), walker.py < 150 ? 70 : 186);
+  function hostMsg(m) {
+    if (!m || typeof m !== 'object') return;
+    if (m.t === 'hej') {   // (åter)ansluten: de som redan är inne
+      for (const a of m.alla || []) {
+        if (a.vard || a.kod === myKod || others.some((b) => b.kod === a.kod) || tittare.some((b) => b.kod === a.kod)) continue;
+        if (a.roll === 'gast') tittare.push(newTittare(a.kod, a.namn)); else others.push(newBarista(a.kod, a.namn));
+      }
+      net.on = others.length + tittare.length > 0;
+      if (net.on) sendInit();
+    } else if (m.t === 'in') {
+      if (m.roll === 'gast') {
+        if (!tittare.some((b) => b.kod === m.kod)) tittare.push(newTittare(m.kod, m.namn));
+        pops.add(FW >> 1, 150, t('{0} tittar in', m.namn || '?'), '#8ad8ff');
+      } else {
+        if (!others.some((b) => b.kod === m.kod)) others.push(newBarista(m.kod, m.namn));
+        pops.add(FW >> 1, 150, t('{0} kom in och brygger med dig!', m.namn || '?'), '#8ad8ff');
+      }
+      net.on = true; sendInit(); playRaw('door');
+      G.st8?.(m.roll === 'gast' ? 'titta_in' : 'besok_in');
+    } else if (m.t === 'ut') {
+      const i = others.findIndex((b) => b.kod === m.kod), j = tittare.findIndex((b) => b.kod === m.kod);
+      if (i >= 0) { const b = others[i]; if (b.pastry !== null) withB(b, () => { putBack(pastry); pastry = null; }); others.splice(i, 1); pops.add(FW >> 1, 150, t('{0} gick hem', m.namn || '?'), '#d8d2c0'); }
+      if (j >= 0) tittare.splice(j, 1);
+      net.on = others.length + tittare.length > 0;
+    } else if (m.fran && m.roll !== 'gast' && (m.t === 'tap' || m.t === 'e')) {   // bara vänner får brygga
+      const b = others.find((o) => o.kod === m.fran);
+      if (!b || closing || finished) return;
+      if (m.t === 'tap') { const x = Number(m.x), y = Number(m.y); if (Number.isFinite(x) && Number.isFinite(y)) withB(b, () => handleDown(clamp(Math.round(x), 0, FW), clamp(Math.round(y), 0, FH))); }
+      else withB(b, keyTap);
+    }
+  }
+  function hostTick(dt) {
+    if (!host || !(others.length || tittare.length)) return;
+    if (!closing) for (const b of others) withB(b, () => tickBarista(dt));
+    host.sendT -= dt; host.lookT -= dt;
+    if (host.sendT > 0) return;
+    host.sendT = 0.1;
+    if (host.lookT <= 0) { host.looks.clear(); host.lookT = 3; }   // utseendena skickas om då och då (ett tappat meddelande)
+    const cs = customers.map((k) => {
+      const o = [k.id, Math.round(k.x), Math.round(k.y), Math.max(0, DIRS.indexOf(k.dir)), k.state, k.wish, k.pastry, (k.gotDrink ? 1 : 0) + (k.gotPastry ? 2 : 0), k.spot, r1(k.patience), r1(k.pmax), k.q ?? 0];
+      if (!host.looks.has(k.id)) { o.push(k.look); host.looks.add(k.id); }
+      return o;
+    });
+    host.conn?.send({
+      t: 's', d: r1(tm), cl: closing ? 1 : 0, cs,
+      h: [...wOut(walker), ...handsOut()],
+      g: others.map((b) => [b.kod, b.namn, ...wOut(b.w), ...withB(b, handsOut)]),
+      dz: dose ? 1 : 0, ov: [oven.st, r1(oven.t), oven.id || 0, oven.n], gr: [grill.st, r1(grill.t)], st: stock, rs: res,
+      ck: clerk ? [...wOut(clerk.w), clerk.item, clerk.busyT > 0 ? 1 : 0] : 0,
+      cr: crew.map((c) => [...wOut(c.w), c.item || 0, c.busyT > 0 ? 1 : 0]),
+      tt: tittare.map((b) => [b.kod, b.namn]),
+      ev: net.ev.splice(0, 40),
+    });
+    if (net.ev.length > 200) net.ev.length = 0;
+  }
+
+  // ----- besökaren -----
+  let visit = null, visitOff = null;
+  function setW(W, a, snap) {
+    W.tx = a[0]; W.ty = a[1]; W.dir = DIRS[a[2]] || 'down'; W.keyMove = !!a[3]; W.path = []; W.onArrive = null;
+    if (snap || Math.hypot(W.px - a[0], W.py - a[1]) > 40) { W.px = a[0]; W.py = a[1]; }
+  }
+  function reactTarget(ref) {
+    if (ref === 'me' || ref === 'clerk') return ref;
+    if (Array.isArray(ref) && ref[0] === 'k') return customers.find((k) => k.id === ref[1]) || null;
+    if (Array.isArray(ref) && ref[0] === 'c') return crew[ref[1]] || null;
+    return null;
+  }
+  function applySnap(m) {
+    const first = !visit.got;
+    visit.got = true; visit.quiet = 0;
+    tm = m.d || 0; closing = !!m.cl;
+    const old = new Map(customers.map((k) => [k.id, k]));
+    customers = (m.cs || []).map((c) => {
+      let k = old.get(c[0]);
+      if (!k) k = { id: c[0], x: c[1], y: c[2], look: c[12] || visit.looks.get(c[0]) || lookFor('kontor') };
+      if (c[12]) { k.look = c[12]; visit.looks.set(c[0], c[12]); }
+      k.tx = c[1]; k.ty = c[2];
+      if (Math.hypot(k.x - c[1], k.y - c[2]) > 40) { k.x = c[1]; k.y = c[2]; }
+      k.dir = DIRS[c[3]] || 'down'; k.state = c[4]; k.wish = c[5]; k.pastry = c[6];
+      k.gotDrink = !!(c[7] & 1); k.gotPastry = !!(c[7] & 2); k.spot = c[8]; k.patience = c[9]; k.pmax = c[10] || 1; k.q = c[11];
+      return k;
+    });
+    if (m.h) { setW(walker, m.h, first); handsIn(m.h.slice(4)); }
+    const g = m.g || [];
+    for (let i = others.length - 1; i >= 0; i--) if (!g.some((a) => a[0] === others[i].kod)) others.splice(i, 1);
+    for (const a of g) {
+      let b = others.find((o) => o.kod === a[0]);
+      const isNew = !b;
+      if (!b) { b = newBarista(a[0], a[1], [a[2], a[3]]); others.push(b); }
+      setW(b.w, a.slice(2, 6), isNew); withB(b, () => handsIn(a.slice(6)));
+    }
+    dose = !!m.dz;
+    if (m.ov) Object.assign(oven, { st: m.ov[0], t: m.ov[1], id: m.ov[2] || null, n: m.ov[3] });
+    if (m.gr) Object.assign(grill, { st: m.gr[0], t: m.gr[1] });
+    if (m.st) Object.assign(stock, m.st);
+    if (m.rs) Object.assign(res, m.rs);
+    if (clerk && m.ck) { setW(clerk.w, m.ck, first); clerk.item = m.ck[4]; clerk.busyT = m.ck[5] ? 0.3 : 0; }
+    (m.cr || []).forEach((a, i) => { const c = crew[i]; if (!c) return; setW(c.w, a, first); c.item = a[4] || null; c.busyT = a[5] ? 0.3 : 0; });
+    const tt = m.tt || [];
+    for (let i = tittare.length - 1; i >= 0; i--) if (!tt.some((a) => a[0] === tittare[i].kod)) tittare.splice(i, 1);
+    for (const a of tt) if (!tittare.some((b) => b.kod === a[0])) tittare.push(newTittare(a[0], a[1]));
+    for (const e of m.ev || []) {
+      if (e[0] === 'p') pops.add(e[1], e[2], e[3], e[4]);
+      else if (e[0] === 's') playRaw(e[1], e[2] || undefined);
+      else if (e[0] === 't') talk.push({ x: e[1], y: 22, age: e[3] || 0, txt: String(e[2]) });
+      else if (e[0] === 'r') { const tg = reactTarget(e[2]); if (tg && (e[1] === 'say' || e[1] === 'emote')) R[e[1]](tg, e[3], e[4] || undefined); }
+    }
+  }
+  function endVisit(msg) {
+    if (!visit || visit.done) return;
+    visit.done = true;
+    try { besok?.conn.close(); } catch { /* redan stängd */ }
+    G.goto('flerspelare', { msg });
+  }
+  function visitUpdate(dt) {
+    tm += dt; ambient(dt);
+    visit.quiet += dt;
+    if (visit.quiet > 12) { endVisit(t('Tappade kontakten med {0}', besok.namn)); return; }
+    const ease = Math.min(1, dt * 12);
+    const glide = (W) => { if (W.tx === undefined) return; W.px += (W.tx - W.px) * ease; W.py += (W.ty - W.py) * ease; };
+    glide(walker); for (const b of others) glide(b.w); if (clerk) glide(clerk.w); for (const c of crew) glide(c.w);
+    for (const k of customers) { if (k.tx === undefined) continue; k.x += (k.tx - k.x) * ease; k.y += (k.ty - k.y) * ease; }
+    if (busy) busy.t += dt;
+    if (visit.tap) { visit.tap.t -= dt; if (visit.tap.t <= 0) visit.tap = null; }
+  }
+  function drawVisit(ctx) {
+    const s2 = besok?.gast ? t('Du tittar in hos {0}', gast.namn) : t('Hos {0}', gast.namn), w = textW(SMALL, s2) + 16;
+    ctx.fillStyle = 'rgba(23,21,26,.9)'; ctx.fillRect(4, 189, w, 11);
+    ctx.drawImage(ICONS.person, 6, 191);
+    ctxText(ctx, SMALL, s2, 14, 192, '#8ad8ff');
+    btn(ctx, 'lamna', 4, 202, 52, 12, t('Gå hem'), { style: 'paper', font: SMALL });
+    if (!visit.got) txt(ctx, t('Går in …'), FW >> 1, 150, '#fff4c0', { align: 'center', shadow: '#17151a' });
+    if (visit.tap) { ctx.fillStyle = GOLD; const { x, y } = visit.tap, r = Math.round((0.4 - visit.tap.t) * 12); ctx.fillRect(x - r, y, 2 * r + 1, 1); ctx.fillRect(x, y - r, 1, 2 * r + 1); }
+  }
+  let botT = 2, meB = null;
+  if (demo) {
+    // demovännen: jag är den andra baristan, värdens barista är en bot som följer guidens steg
+    meB = newBarista(myKod || 'DU', t('Du')); others.push(meB);
+    visit = { got: true, quiet: 0, done: false, looks: new Map(), tap: null };
+  } else if (besok) {
+    visit = { got: false, quiet: 0, done: false, looks: new Map(), tap: null };
+    customers = []; walker.stop();
+    besok.box.h = (m) => {
+      if (m.t === 's') applySnap(m);
+      else if (m.t === 'slut') endVisit(t('Dagen är slut hos {0}', besok.namn));
+      else if (m.t === 'in' && m.kod !== myKod) pops.add(FW >> 1, 150, t('{0} kom in', m.namn || '?'), '#8ad8ff');
+      else if (m.t === 'ut' && m.kod !== besok.kod) pops.add(FW >> 1, 150, t('{0} gick hem', m.namn || '?'), '#d8d2c0');
+    };
+    besok.box.c = (why) => endVisit(why === 'ersatt' ? t('Du gick in från en annan telefon') : t('{0} stängde för dagen', besok.namn));
+  } else if (myKod) {
+    // rummet öppnas när man har minst en vän (också om vännen läggs till mitt under dagen)
+    if ((G.V.state.vanner || []).length) openRoom();
+    else visitOff = G.V.on((stt) => { if (!host && stt.vanner.length && !finished) openRoom(); });
+  }
+
+  const baseUpdate = api.update, baseDown = api.down, baseClick = api.click, baseKey = api.key;
+  function demoTick(dt) {
+    if (closing) return;
+    for (const b of others) withB(b, () => tickBarista(dt));
+    if (visit.tap) { visit.tap.t -= dt; if (visit.tap.t <= 0) visit.tap = null; }
+    botT -= dt;
+    if (botT > 0 || busy || walker.path.length) return;
+    botT = 0.9 + Math.random() * 0.9;
+    const ns = nextStep();
+    if (ns) handleDown(ns.x, ns.y + 8);
+  }
+  api.besok = !!gast;
+  api.update = (dt) => {
+    if (besok) { visitUpdate(dt); return; }
+    baseUpdate(dt);
+    if (demo) demoTick(dt); else hostTick(dt);
+  };
+  api.down = (x, y) => {
+    if (!gast) { baseDown(x, y); return; }
+    if (closing || badgeAt(x, y)) return;
+    if (y >= 200 && x < 60) return;   // Gå hem-knappen
+    visit.tap = { x: Math.round(x), y: Math.round(y), t: 0.4 };
+    if (demo) { withB(meB, () => handleDown(x, y)); return; }
+    if (besok.gast) { if (!visit.hint) { visit.hint = true; pops.add(FW >> 1, 150, t('Bli vänner för att brygga ihop'), '#ffd23f'); } return; }
+    besok.conn.send({ t: 'tap', x: Math.round(x), y: Math.round(y) });
+  };
+  api.click = (r) => {
+    if (r.id.startsWith('spelare:')) { befriend(r.data); return; }
+    if (gast) { if (r.id === 'lamna') { playRaw('click'); endVisit(''); } return; }
+    baseClick(r);
+  };
+  api.key = (code) => {
+    if (!gast) { baseKey(code); return; }
+    if (code === 'Space' || code === 'KeyE' || code === 'Enter') { if (demo) withB(meB, keyTap); else if (!besok.gast) besok.conn.send({ t: 'e' }); }
+    if (code === 'Escape') endVisit('');
+  };
+  // scenen byts (main.js goto): värden stänger rummet (besökarna får «slut»), besökaren går ut
+  api.leave = () => {
+    visitOff?.();
+    if (host) { host.left = true; host.conn?.send({ t: 'slut' }); host.conn?.close(); host.conn = null; }
+    if (besok && visit && !visit.done) { visit.done = true; try { besok.conn.close(); } catch { /* ok */ } }
+  };
+  api._debug.others = () => others.map((b) => ({ kod: b.kod, namn: b.namn, x: Math.round(b.w.px), y: Math.round(b.w.py), cup: b.cup ? { ...b.cup } : null, pastry: b.pastry, busy: b.busy ? b.busy.kind : null }));
+  api._debug.tittare = () => tittare.map((b) => ({ kod: b.kod, namn: b.namn }));
+  api._debug.net = () => ({ host: !!host?.conn, visit: visit ? { got: visit.got } : null, on: net.on, tittare: tittare.length });
+  if (!besok) spawn(true);   // en gäst står redan vid disken när dagen börjar (besökaren får värdens gäster)
   return api;
 }

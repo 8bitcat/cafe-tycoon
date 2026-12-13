@@ -16,7 +16,11 @@ import { makeButik } from './butik.js';
 import { makeMenus } from './menus.js';
 import { bindSave, claimPendingCash, PRODUCTS } from './kop.js';
 import { startShop } from './shop.js';
-import { startNotify } from './notify.js';
+import { startNotify, SERVER } from './notify.js';
+import { makeVanner } from './vanner.js';
+import { makeFlerspelare } from './scenes/flerspelare.js';
+import { LANG } from './i18n.js';
+import { stageOf } from './state.js';
 
 startaAppuppdatering();   // tidigt: Capgo vill ha notifyAppReady inom 15 s (på webben gör den ingenting)
 
@@ -66,8 +70,12 @@ const G = {
   goto(name, opts = {}) {
     ui.release();
     if (G.menus?.open) G.menus.hide();
-    if (name === 'day' && G.save) { G.save.phase = 'day'; G.persist(); }
-    G.scene = name === 'start' ? makeStart(G) : name === 'day' ? makeDay(G) : name === 'evening' ? makeEvening(G, opts) : makeDesigner(G, opts);
+    if (name === 'day' && G.save && !opts.besok && !opts.demo) { G.save.phase = 'day'; G.persist(); }
+    const prev = G.scene;
+    G.scene = name === 'start' ? makeStart(G) : name === 'day' ? makeDay(G, opts) : name === 'evening' ? makeEvening(G, opts)
+      : name === 'flerspelare' ? makeFlerspelare(G, opts) : makeDesigner(G, opts);
+    prev?.leave?.();
+    if ((prev?.name === 'day') !== (G.scene?.name === 'day')) G.V?.nu();   // dagen öppnar/stänger: vännerna ser det genast
     window.__pp.scene = G.scene;
   },
   // namnfältet: ett dolt <input> tar emot tangentbordet (även telefonens), texten ritas i canvas
@@ -86,7 +94,7 @@ const G = {
 G.st8 = (h) => { if (!h) return; try { window.stats8?.h(h); } catch { /* ingen statistik */ } };
 G.happy = (why) => setTimeout(() => happyMoment(why, G.save?.day || 0), 1200);
 try { window.stats8?.start(STATS_APP, { version: VERSION, befintlig: !!G.save && (G.save.day > 1 || G.save.phase === 'evening'), forsta: G.save?.created || undefined }); } catch { /* ingen statistik */ }
-window.__pp = { G, get speed() { return G.speed; }, set speed(v) { G.speed = v; }, toClient, scene: null };
+window.__pp = { G, ui, get speed() { return G.speed; }, set speed(v) { G.speed = v; }, toClient, scene: null };
 // köpen: sparfilen kopplas in (kassapåsar), StoreKit-priser och köp som blir klara senare
 bindSave(() => G.save, () => G.persist());
 G.butik = makeButik(G);
@@ -96,6 +104,10 @@ G.onPurchase = (k) => {
   G.scene?.onPurchase?.(k);
 };
 startShop((k) => G.onPurchase(k));
+// «Spela ihop» (js/vanner.js, server/src/vanner.js + rum.js, D:\GamesProjects\tycoon-samspel): kaféet räknas som öppet
+// medan den egna dagen pågår, och vännerna ser det i sin lista
+G.V = makeVanner({ server: SERVER, key: 'cafetycoon.van', lang: () => LANG });
+G.V.narvaro(() => (G.scene?.name === 'day' && !G.scene.besok && G.save ? { stalle: stageOf(G.save).name, steg: G.save.stage || 1, dag: G.save.day || 1 } : null));
 startNotify(G);
 const overlay = () => (G.menus.open ? G.menus : G.butik.open ? G.butik : null);
 

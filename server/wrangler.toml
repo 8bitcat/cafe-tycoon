@@ -12,6 +12,10 @@ routes = [{ pattern = "cafetycoon.8bitcat.io", custom_domain = true }]
 TEAM_ID = "GYTVJ3CTBJ"
 TOPIC = "io.eightbitcat.cafetycoon"
 APNS_KEY_ID = "LSUKCX663J"
+SPELNAMN = "Cafe Tycoon"                # rubrik och {spel} i vänpusharna (src/vanner.js, src/texter.js)
+STANDARDNAMN = "Barista"                # namnet när appen inte skickat något
+DEMO = "1"                              # demovännen för Apples granskning (src/demo.js); "0" stänger av
+DEMO_KOD = "CAFEDEMA"
 
 [triggers]
 crons = ["23 * * * *"]
@@ -24,3 +28,20 @@ class_name = "Hub"
 [[migrations]]
 tag = "v1"
 new_sqlite_classes = ["Hub"]
+
+# Vänner (en instans, 'alla') och rum (en per värdens vänkod), src/vanner.js och src/rum.js («Spela ihop»).
+[[durable_objects.bindings]]
+name = "VANNER"
+class_name = "Vanner"
+
+[[durable_objects.bindings]]
+name = "RUM"
+class_name = "Rum"
+
+[[migrations]]
+tag = "v2"
+new_sqlite_classes = ["Vanner"]
+
+[[migrations]]
+tag = "v3"
+new_sqlite_classes = ["Rum"]

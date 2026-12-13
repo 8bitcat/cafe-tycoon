@@ -11,7 +11,14 @@
 //   POST /test/skicka {nyckel, token}      → skickar en push till en kod och svarar med Apples svar
 //   POST /test/stada {nyckel, tokens:[]}   → tar bort testkoder
 //   GET  /                                 → {ok, tjanst, koder}
-// Hemligheter: APNS_KEY (Apples .p8), TEST_NYCKEL. Variabler: TEAM_ID, APNS_KEY_ID, TOPIC.
+// Hemligheter: APNS_KEY (Apples .p8), TEST_NYCKEL. Variabler: TEAM_ID, APNS_KEY_ID, TOPIC, SPELNAMN.
+//
+// Vänner och rum («Spela ihop», från D:\GamesProjects\tycoon-samspel): POST /van/… → Durable Object Vanner
+// (src/vanner.js, kontraktet står där) och WebSocket GET /rum/<vardkod>?kod=…&hemlig=… → Durable Object Rum per värd
+// (src/rum.js). Skicka ALDRIG /intern/… vidare till Vanner: den adressen litar på att anropet kommer från rum.js.
+import { Vanner } from './demo.js';   // DEMO (Vanner med demovännen; utan DEMO = "1" beter den sig som vanner.js)
+import { Rum, tillRum } from './rum.js';
+export { Vanner, Rum };
 import { DurableObject } from 'cloudflare:workers';
 
 const CORS = { 'access-control-allow-origin': '*', 'access-control-allow-methods': 'GET, POST, OPTIONS', 'access-control-allow-headers': 'content-type' };
@@ -73,6 +80,8 @@ export default {
   async fetch(req, env) {
     const url = new URL(req.url);
     if (req.method === 'OPTIONS') return new Response(null, { headers: CORS });
+    if (url.pathname.startsWith('/van/')) return env.VANNER.get(env.VANNER.idFromName('alla')).fetch(req);
+    if (url.pathname.startsWith('/rum/')) return tillRum(req, env);
     if (req.method === 'GET' && url.pathname === '/') return svar({ ok: true, tjanst: 'Cafe Tycoon', koder: await hubOf(env).antal() });
     if (req.method !== 'POST') return svar({ ok: false, fel: 'bara POST' }, 405);
     let d;

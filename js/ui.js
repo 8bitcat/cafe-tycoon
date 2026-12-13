@@ -52,6 +52,7 @@ export const ui = {
   release() { pressed = null; },
   get pressed() { return pressed; },
   get list() { return regions; },
+  all() { return regions.slice(); },   // testerna letar upp knappar med id (tools/samspel-test.mjs)
 };
 
 // ---------- ikoner ----------

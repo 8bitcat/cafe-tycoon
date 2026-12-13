@@ -129,6 +129,7 @@ export function makeStart(G) {
       streakBadge(ctx, 6, 172, giftReady() ? streakNow() : gv.streak, tm);
       btn(ctx, 'shop', 286, 188, 92, 22, t('Butiken'), { style: 'paper', font: SMALL, icon: ICONS.bag });
       btn(ctx, 'more', 4, 4, 58, 14, t('Fler spel'), { style: 'paper', font: SMALL });
+      btn(ctx, 'flerspelare', 196, 4, 82, 14, t('Spela ihop'), { style: 'ok', font: SMALL, icon: ICONS.person });
       btn(ctx, 'gear', 362, 4, 18, 14, '', { style: 'paper', icon: ICONS.gear });
       txt(ctx, VERSION, 380, 20, '#5a4a40', { align: 'right' });
     },
@@ -137,6 +138,7 @@ export function makeStart(G) {
       else if (r.id === 'gift') G.menus.show('gift');
       else if (r.id === 'shop') G.butik.show('start');
       else if (r.id === 'more') G.menus.show('more');
+      else if (r.id === 'flerspelare') { play('click'); G.st8?.('flerspelare'); G.goto('flerspelare'); }
       else if (r.id === 'gear') G.menus.show('settings');
       else if (r.id === 'prog') { play('click'); if (G.save) G.goto('evening', { tab: 'lokal' }); else G.startGame(); }
     },
