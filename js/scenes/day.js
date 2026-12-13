@@ -21,8 +21,20 @@ import { goldCup } from '../butik.js';
 import { play } from '../sound.js';
 import { t, kr } from '../i18n.js';
 import { txt } from '../ui.js';
+import { makeReactions } from '../reaktioner.js';
 
 const LAST_ORDER = 15;   // sekunder före stängning då inga nya gäster kommer in
+const pick = (a) => a[(Math.random() * a.length) | 0];
+// vad folk säger (Carl 13 dec: pratbubblor, reaktioner i kön, hjärtan vid dricks)
+const SAY = {
+  strax: ['Strax!', 'Kommer!', 'Ett ögonblick!'],
+  tack: ['Varsågod!', 'Ha en fin dag!', 'Tack!'],
+  full: ['Full fart!', 'Puh!'],
+  clerk: ['Varsågod!', 'Smaklig måltid!'],
+  hej: ['Hej hej!', 'Välkommen!'],
+  ko: ['Lång kö...', 'Mmm, kaffe', 'Vad ska jag ta?'],
+  seg: ['Seg kö...', 'Kom igen!', 'Hallå?'],
+};
 const DUR = { mala: 0.8, brygg: 1.2, anga: 1.0, konst: 0.9, kakao: 0.6, te: 0.7, sirap: 0.5, gradde: 0.6, kanel: 0.45, disk: 0.5, monter: 0.3 };
 
 export const BARISTA_LOOK = (() => {
@@ -44,6 +56,12 @@ export function makeDay(G) {
   const res = { guests: 0, happy: 0, left: 0, wrong: 0, closed: 0, revenue: 0, tips: 0, used: 0 };
   const SPOTS = SPOTS_BY_STAGE[stageN] || SPOTS_BY_STAGE[2];
   const nGroups = stageN === 1 ? 1 : 2;
+  const QMAX = stageN === 1 ? 2 : 3;                                   // så många kan stå i kö bakom de vid disken
+  // kön står ett steg längre in i rummet, i luckorna mellan de vid disken (vänster om montern döljs man av glaset)
+  const QX = stageN === 1 ? [159, 109] : [141, 179, 103];
+  const qx = (q) => QX[Math.min(q, QX.length - 1)];
+  const QY = CUST_Y - 5;
+  const inQueue = (k) => k.state === 'qwalk' || k.state === 'queue';
   const pHere = pastriesHere(s).map((p) => PASTRIES.indexOf(p));     // monterns fack som används här
   const L = paintLayers(stageN, s.menu, pastriesHere(s));
   const walker = createWalker({ top: 116, bottom: 197, left: 8, right: 376, spawn: [200, 152], speed: 92 });
@@ -70,6 +88,16 @@ export function makeDay(G) {
     clerk = { w: W, look: staffLook(staff.lookSeed), name: nameOf(staff.nameIx), st: 'idle', item: -1, target: null, busyT: 0 };
   }
   const friendly = staff ? staff.friendly : 0;
+
+  // ---------- pratbubblor och reaktioner ----------
+  // mål: en gäst (objektet), 'me' (du) eller 'clerk'. Ikoner hos en väntande gäst hamnar till höger om beställningsbubblan.
+  const R = makeReactions((tg, isText) => {
+    if (tg === 'me') return [walker.px, walker.py - 37];
+    if (tg === 'clerk') return clerk ? [clerk.w.px, clerk.w.py - 37] : null;
+    if (!customers.includes(tg)) return null;
+    if (tg.state === 'wait') return isText ? [tg.x, 32] : [tg.x + ((tg.pastry >= 0 ? 33 : 19) >> 1) + 8, 46];
+    return [tg.x, tg.y - 37];
+  });
 
   // ---------- lagret ----------
   function reserved() {
@@ -115,28 +143,76 @@ export function makeDay(G) {
     const free = SPOTS.map((_, i) => i).filter((i) => !customers.some((k) => k.spot === i && (k.state === 'walk' || k.state === 'wait' || k.state === 'happy')));
     return free.length ? free[(Math.random() * free.length) | 0] : -1;
   }
-  function spawn(standing = false, wish, pastryK) {
-    const sp = freeSpot();
-    if (sp < 0) return null;
-    const g = pickGroup(), R = reserved();
-    const kind = wish ?? chooseDrink(g.id, R);
-    if (kind < 0) { if (outOfStockT <= 0) { pops.add(150, 100, t('Slut i lagret!'), '#ff6a6a'); outOfStockT = 12; } return null; }
+  const outOfStock = () => { if (outOfStockT <= 0) { pops.add(150, 100, t('Slut i lagret!'), '#ff6a6a'); outOfStockT = 12; } };
+  // Gästen bestämmer sig när hen når disken (lagret kan ha ändrats medan hen stod i kön)
+  function orderFor(k, wish, pastryK) {
+    const Rs = reserved(), g = CGROUPS.find((x) => x.id === k.group);
+    const kind = wish ?? chooseDrink(g.id, Rs);
+    if (kind < 0) return false;
     let pk = -1;
     if (pastryK !== undefined) pk = pastryK;
     else if (Math.random() < g.pastry) {
-      const cand = pHere.filter((i) => stock[PASTRIES[i].id] > (R[PASTRIES[i].id] || 0));
+      const cand = pHere.filter((i) => stock[PASTRIES[i].id] > (Rs[PASTRIES[i].id] || 0));
       if (cand.length) pk = cand[(Math.random() * cand.length) | 0];
     }
     const prog = Math.min(1, tm / DAY_SECONDS);
-    const pmax = 40 + (st.patience || 0) - 8 * prog;
-    const k = {
-      id: seq++, look: lookFor(g.id), group: g.id, spot: sp, x: standing ? SPOTS[sp] : -14, y: standing ? CUST_Y : CUST_Y - 2,
-      state: standing ? 'wait' : 'walk', dir: standing ? 'down' : 'right', wish: kind, pastry: pk,
-      gotDrink: false, gotPastry: false, patience: pmax, pmax, t: 0,
-    };
+    k.wish = kind; k.pastry = pk;
+    k.pmax = k.patience = 40 + (st.patience || 0) - 8 * prog;
+    return true;
+  }
+  function spawn(standing = false, wish, pastryK) {
+    const sp = freeSpot(), g = pickGroup();
+    const base = { id: seq++, look: lookFor(g.id), group: g.id, wish: -1, pastry: -1, gotDrink: false, gotPastry: false, t: 0, emoT: 2 + Math.random() * 3 };
+    if (sp < 0) {
+      // alla platser vid disken är tagna: ställ dig i kön (syns bakom de andra)
+      const qn = customers.filter(inQueue).length;
+      if (standing || wish !== undefined || qn >= QMAX) return null;
+      if (chooseDrink(g.id, reserved()) < 0) { outOfStock(); return null; }
+      const qmax = 26 + (st.patience || 0);
+      const k = { ...base, spot: -1, q: qn, x: -14, y: CUST_Y - 2, state: 'qwalk', dir: 'right', patience: qmax, pmax: qmax };
+      customers.push(k);
+      play('door');
+      if (qn + 1 >= QMAX) R.say('me', t(pick(SAY.full)), { cd: 15 });
+      return k;
+    }
+    const k = { ...base, spot: sp, x: standing ? SPOTS[sp] : -14, y: standing ? CUST_Y : CUST_Y - 2, state: standing ? 'wait' : 'walk', dir: standing ? 'down' : 'right' };
+    if (!orderFor(k, wish, pastryK)) { outOfStock(); return null; }
     customers.push(k);
     if (standing) sayOrder(k); else play('door');
     return k;
+  }
+  // första i kön går fram när en plats blir ledig
+  function promoteQueue() {
+    const head = customers.filter(inQueue).sort((a, b) => a.q - b.q)[0];
+    if (!head || head.state !== 'queue') return;
+    const sp = freeSpot();
+    if (sp < 0) return;
+    for (const c of customers) if (inQueue(c) && c !== head) { c.q--; c.state = 'qwalk'; }
+    if (!orderFor(head)) { head.state = 'leave'; head.dir = 'left'; R.say(head, t('Slut på allt...'), { cd: 9 }); return; }
+    head.spot = sp; head.state = 'walk'; head.dir = 'right';
+  }
+  function updQueuer(k, dt, pf) {
+    if (k.state === 'qwalk') {
+      const tx = qx(k.q), sp = 38 * dt;
+      if (k.y > QY) k.y = Math.max(QY, k.y - 10 * dt);
+      if (Math.abs(tx - k.x) <= sp) { k.x = tx; k.y = QY; k.state = 'queue'; k.dir = 'right'; }
+      else { k.x += Math.sign(tx - k.x) * sp; k.dir = tx < k.x ? 'left' : 'right'; }
+    }
+    k.patience -= dt * pf * 0.8;
+    if (k.patience <= 0) {
+      for (const c of customers) if (inQueue(c) && c.q > k.q) { c.q--; c.state = 'qwalk'; }
+      k.state = 'leave'; k.dir = 'left'; res.left++; play('miss');
+      R.say(k, t('Jag går!'), { cd: 9, col: '#a02818' });
+      return;
+    }
+    // reaktioner: ju längre kö och ju mindre tålamod, desto surare
+    k.emoT -= dt;
+    if (k.emoT > 0) return;
+    k.emoT = 2.6 + Math.random() * 3.4;
+    const frac = k.patience / k.pmax, qlen = customers.filter(inQueue).length;
+    if (frac < 0.35) { if (Math.random() < 0.5) R.emote(k, 'arg', { life: 2 }); else R.say(k, t(pick(SAY.seg)), { cd: 6, col: '#a02818' }); }
+    else if (qlen >= 2 || frac < 0.7) { if (Math.random() < 0.65) R.emote(k, pick(['klocka', 'svett', 'prickar', 'zzz'])); else R.say(k, t(pick(SAY.ko)), { cd: 6 }); }
+    else if (Math.random() < 0.3) R.emote(k, 'not');
   }
   // poängpuff/kommentar; hålls inom skärmen
   const say = (x, y, s2, c = '#d8d2c0') => { const hw = (textW(SMALL, s2) + 4) >> 1; pops.add(clamp(Math.round(x), hw + 2, FW - hw - 2), y, s2, c); };
@@ -237,11 +313,16 @@ export function makeDay(G) {
     k.state = 'happy'; k.t = 1.1;
     sayK(k, 45, t('TACK!') + ' +' + kr(amount), '#8ee03c');
     setTimeout(() => sayK(k, 54, t('+{0} dricks', tip), '#ffd23f'), 250);
+    // dricks = hjärta (Carl 13 dec); snabb service ger två
+    R.emote(k, 'hjarta', { rise: true, life: 1.4, force: true });
+    if (frac > 0.7) setTimeout(() => R.emote(k, 'hjarta2', { rise: true, life: 1.3, force: true }), 280);
+    if (byClerk) R.say('clerk', t(pick(SAY.clerk)), { cd: 4 });
+    else if (Math.random() < 0.4) R.say('me', t(pick(SAY.tack)), { cd: 5 });
   }
   function showServe(k, r) {
     const py = 36, sk = (y, s2, c) => sayK(k, y, s2, c);
     if (r.dr === 1 && !r.happy) sk(py, t('MUMS!'), '#8ee03c');
-    else if (r.dr === 2) { sk(py, t('FEL DRYCK!'), '#ff6a6a'); play('fel'); }
+    else if (r.dr === 2) { sk(py, t('FEL DRYCK!'), '#ff6a6a'); play('fel'); R.emote(k, 'arg', { life: 2, force: true }); R.say('me', t('Oj då!'), { cd: 3 }); }
     if (r.pr === 1 && !r.happy) sk(py - 9, t('GOTT!'), '#8ee03c');
     else if (r.pr === 2) { sk(py - 9, t('FEL BAKVERK!'), '#ff6a6a'); play('fel'); }
     if (r.happy) play(k.pastry >= 0 ? 'register' : 'coin');
@@ -277,7 +358,7 @@ export function makeDay(G) {
             clerk.item = k.pastry; clerk.st = 'carry';
             W.walkTo(k.x, WORK_Y, () => {
               W.dir = 'up'; k.claimed = false;
-              if (k.state === 'wait' && !k.gotPastry) { const r = judge(k, null, clerk.item, true); showServe(k, r); }
+              if (k.state === 'wait' && !k.gotPastry) { const r = judge(k, null, clerk.item, true); showServe(k, r); if (r.pr === 1 && !r.happy) R.say('clerk', t(pick(SAY.clerk)), { cd: 4 }); }
               else { stock[PASTRIES[clerk.item].id]++; res.used -= PASTRIES[clerk.item].cost; }
               clerk.item = -1; clerk.st = 'idle';
             });
@@ -378,11 +459,13 @@ export function makeDay(G) {
     ctxText(ctx, SMALL, s2, x + 3, y + 2, m ? '#ffe9a8' : '#b8b0a0');
   }
   function drawCustomer(ctx, k) {
-    const moving = k.state === 'walk' || k.state === 'leave' || k.state === 'exit';
+    const moving = k.state === 'walk' || k.state === 'leave' || k.state === 'exit' || k.state === 'qwalk';
     const carrying = k.state === 'exit';
     const ph = Math.floor(tm * 8.5 + k.id * 0.37) % 4;
     const frame = carrying ? [7, 9, 8, 9][ph] : moving ? WALK_SEQ[ph] : (Math.sin(tm * 1.7 + k.id) > 0.92 ? 4 : 0);
-    drawPerson(ctx, k.x, k.y, k.look, moving ? k.dir : 'down', frame);
+    // i kön tittar man mot disken och ibland ut mot oss
+    const qdir = Math.sin(tm * 0.6 + k.id * 1.3) > 0.55 ? 'down' : 'right';
+    drawPerson(ctx, k.x, k.y, k.look, moving ? k.dir : k.state === 'queue' ? qdir : 'down', frame);
     if (carrying) {
       const x = Math.round(k.x), hy = Math.round(k.y) - 11;
       if (k.gotPastry) drawAt(ctx, platedPastry(PASTRIES[k.pastry].id), x + 3, hy + 1);
@@ -447,11 +530,6 @@ export function makeDay(G) {
       ctx.fillStyle = '#cfc6b2'; ctx.fillRect(ix + 2, iy + 16, bw, 2);
       ctx.fillStyle = left > 0.5 ? '#45b964' : left > 0.27 ? '#f0b429' : '#d9433b';
       ctx.fillRect(ix + 2, iy + 16, Math.max(1, Math.round(bw * left)), 2);
-      if (k.patience < 8 && Math.sin(tm * 6) > 0) {
-        const ex = ix + iw + 1;
-        ctx.fillStyle = '#17151a'; ctx.fillRect(ex, iy - 4, 5, 10);
-        ctx.fillStyle = '#d9433b'; ctx.fillRect(ex + 1, iy - 3, 3, 5); ctx.fillRect(ex + 1, iy + 3, 3, 2);
-      }
     }
   }
   // montern: bakverken som finns (högst fyra av varje sort syns)
@@ -607,6 +685,7 @@ export function makeDay(G) {
       for (const q of talk) q.age += dt;
       for (let i = talk.length - 1; i >= 0; i--) if (talk[i].age > 2.1) talk.splice(i, 1);
       for (let i = notes.length - 1; i >= 0; i--) if (notes[i].age > 2.2) notes.splice(i, 1);
+      R.update(dt);
       if (closing) {
         doneT += dt;
         for (const k of customers) { if (k.state === 'leave') k.x -= 44 * dt; else if (k.state === 'exit') k.x += 44 * dt; }
@@ -618,6 +697,7 @@ export function makeDay(G) {
       if (tm >= DAY_SECONDS) {
         closing = true; busy = null; queued = null; walker.stop();
         for (const k of customers) if (k.state === 'wait' || k.state === 'walk') { if (k.gotDrink) { res.guests++; res.revenue += menu[k.wish].price; } else res.closed++; k.state = 'leave'; k.dir = 'left'; k.y = CUST_Y - 3; }
+        for (const k of customers) if (inQueue(k)) { k.state = 'leave'; k.dir = 'left'; }
         play('bell');
         return;
       }
@@ -640,17 +720,28 @@ export function makeDay(G) {
         else custIn = 1;
       }
       const pf = 1 - friendly * 0.04;
+      promoteQueue();
       for (const k of customers) {
-        if (k.state === 'walk') {
+        if (inQueue(k)) updQueuer(k, dt, pf);
+        else if (k.state === 'walk') {
           const tx = SPOTS[k.spot], sp = 38 * dt;
-          if (Math.abs(tx - k.x) <= sp) { k.x = tx; k.y = CUST_Y; k.state = 'wait'; k.dir = 'down'; play('chirp'); sayOrder(k); }
-          else { k.x += Math.sign(tx - k.x) * sp; k.dir = tx < k.x ? 'left' : 'right'; }
+          if (Math.abs(tx - k.x) <= sp) {
+            k.x = tx; k.y = CUST_Y; k.state = 'wait'; k.dir = 'down'; play('chirp'); sayOrder(k);
+            const waiting = customers.filter((c) => c.state === 'wait' && !c.gotDrink).length;
+            if (waiting >= 2) R.say('me', t(pick(SAY.strax)), { cd: 7 });
+            else if (clerk && clerk.st === 'idle' && Math.random() < 0.35) R.say('clerk', t(pick(SAY.hej)), { cd: 6 });
+          } else { k.x += Math.sign(tx - k.x) * sp; k.dir = tx < k.x ? 'left' : 'right'; }
         } else if (k.state === 'wait') {
+          // reaktioner medan hen väntar vid disken: suck vid halva tålamodet, ilska på slutet
+          const frac = k.patience / k.pmax;
+          if (frac < 0.5 && !k.e1) { k.e1 = true; R.emote(k, pick(['prickar', 'svett', 'klocka']), { life: 1.8 }); }
+          if (frac < 0.27 && !k.e2) { k.e2 = true; R.emote(k, 'arg', { life: 2.2, force: true }); }
+          if (k.patience < 8) { k.eT = (k.eT || 0) - dt; if (k.eT <= 0) { k.eT = 1.6; R.emote(k, 'utrop', { life: 0.9, force: true }); } }
           k.patience -= dt * pf;
           if (k.patience <= 0) {
             k.state = 'leave'; k.dir = 'left'; k.y = CUST_Y - 3; play('miss');
             if (k.gotDrink) { res.guests++; res.revenue += menu[k.wish].price; sayK(k, 36, t('Bakverket kom aldrig'), '#ffd23f'); }
-            else { res.left++; sayK(k, 36, t('GICK...'), '#d8d2c0'); }
+            else { res.left++; sayK(k, 36, t('GICK...'), '#d8d2c0'); R.emote(k, 'arg', { life: 1.6, force: true }); }
           }
         } else if (k.state === 'happy') {
           k.t -= dt;
@@ -693,6 +784,7 @@ export function makeDay(G) {
       drawBenchLive(ctx);
       drawStockTags(ctx);
       drawBubbles(ctx);
+      R.draw(ctx, FW);
       drawTalk(ctx);
       drawCupTag(ctx);
       if (tutorial && !closing) { const ns = nextStep(); if (ns) drawArrow(ctx, ns); }
@@ -727,6 +819,9 @@ export function makeDay(G) {
     time: () => tm,
     setTime(v) { tm = v; },
     calm() { custIn = 1e9; },
+    spawnAny() { const k = spawn(); return k ? k.state : null; },
+    setPatience(frac) { for (const k of customers) k.patience = k.pmax * frac; },
+    reactions: () => R.list.map((e) => e.id || e.text),
     forceCustomer(wish = 0, pastryK = -1) { const k = spawn(true, wish, pastryK); return k ? { id: k.id, wish: k.wish, pastry: k.pastry, spot: k.spot, x: SPOTS[k.spot] } : null; },
     customers: () => customers.map((k) => ({ id: k.id, wish: k.wish, pastry: k.pastry, state: k.state, x: Math.round(k.x), spot: k.spot, gotDrink: k.gotDrink, gotPastry: k.gotPastry, group: k.group, patience: +k.patience.toFixed(1) })),
     recipe: (i) => ({ ...menu[i] }),

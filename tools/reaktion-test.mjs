@@ -1,0 +1,51 @@
+// Prov för pratbubblorna och kön (Carl 13 dec): fyller disken och kön i Hörnkaféet, låter tålamodet sjunka,
+// serverar en gäst (hjärtan) och tar skärmbilder i shots/reaktion-*.png. node tools/reaktion-test.mjs [--en]
+import { chromium } from 'playwright';
+import fs from 'node:fs';
+import { startServer } from './serve.mjs';
+const PORT = 8978, en = process.argv.includes('--en');
+fs.mkdirSync('shots', { recursive: true });
+const srv = await startServer(PORT);
+const br = await chromium.launch();
+const page = await br.newPage({ viewport: { width: 1152, height: 648 } });
+const errs = [];
+page.on('pageerror', (e) => errs.push('pageerror: ' + e.message));
+page.on('console', (m) => { if (m.type() === 'error' && !m.text().startsWith('Failed to load resource')) errs.push(m.text()); });
+await page.route('https://stats.8bitcat.io/**', (r) => r.fulfill({ status: 204, body: '' }));
+await page.goto(`http://127.0.0.1:${PORT}/index.html${en ? '?lang=en' : ''}`);
+await page.evaluate(() => localStorage.clear());
+await page.reload();
+const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+await page.waitForFunction(() => window.__pp?.scene?.name === 'start');
+const ev = (f, a) => page.evaluate(f, a);
+await ev(() => window.__pp.G.startGame()); await wait(800);
+await ev(() => { const G = window.__pp.G; G.save.stage = 2; G.save.day = 5; for (const k of Object.keys(G.save.stock)) G.save.stock[k] = 30; G.goto('day'); });
+await wait(1200);
+let fel = 0;
+const ok = (c, m) => { console.log((c ? '✓ ' : '✗ ') + m); if (!c) fel++; };
+await ev(() => { const d = window.__pp.scene._debug; d.calm(); d.forceCustomer(0); d.forceCustomer(1, 0); });
+const states = [];
+for (let i = 0; i < 4; i++) states.push(await ev(() => window.__pp.scene._debug.spawnAny()));
+ok(states.filter((s) => s === 'qwalk').length >= 2, `gäster ställer sig i kön när disken är full (${states.join(', ')})`);
+await wait(6000);
+const cs = await ev(() => window.__pp.scene._debug.customers());
+ok(cs.filter((c) => c.state === 'queue').length >= 2, `kön står still bakom disken (${cs.map((c) => c.state).join(', ')})`);
+await page.screenshot({ path: `shots/reaktion-1-ko${en ? '-en' : ''}.png` });
+await ev(() => window.__pp.scene._debug.setPatience(0.3)); await wait(2600);
+await page.screenshot({ path: `shots/reaktion-2-sura${en ? '-en' : ''}.png` });
+const r1 = await ev(() => window.__pp.scene._debug.reactions());
+ok(r1.length > 0, `reaktioner syns (${r1.join(', ')})`);
+// servera gästen vid första platsen: dryck i handen och klick på gästen → hjärta
+await ev(() => { const d = window.__pp.scene._debug; const k = d.customers().find((c) => c.state === 'wait' && c.pastry < 0); d.setPatience(0.95); d.makeDrink(k.wish); d.place(k.x, 120, 'up'); window.__k = k; });
+await page.mouse.click((await ev(() => window.__k.x)) * 3 + 1, 70 * 3);
+await wait(700);
+await page.screenshot({ path: `shots/reaktion-3-hjarta${en ? '-en' : ''}.png` });
+const r2 = await ev(() => window.__pp.scene._debug.reactions());
+ok(r2.includes('hjarta'), `hjärta vid dricks (${r2.join(', ')})`);
+// kön går fram när platsen blir ledig
+await wait(3500);
+const cs2 = await ev(() => window.__pp.scene._debug.customers());
+ok(cs2.some((c) => c.state === 'wait' && c.id >= 2), `första i kön har gått fram till disken (${cs2.map((c) => c.id + ':' + c.state).join(', ')})`);
+console.log('FEL I KONSOLEN:', errs.length ? '\n' + errs.join('\n') : 'inga');
+await br.close(); srv.close();
+process.exit(fel || errs.length ? 1 : 0);
