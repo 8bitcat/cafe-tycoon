@@ -10,12 +10,12 @@ Cafe Tycoon
 
 **Subtitle**
 ```
-Brygg kaffe, driv ett eget kafé
+Brygg kaffe och driv ditt kafé
 ```
 
 **Promotional Text**
 ```
-Börja i en liten kaffelucka med en halvtrasig espressomaskin och gör varje kopp själv. Designa egna drycker, håll gästerna nöjda och flytta till ett riktigt hörnkafé med kassör.
+Börja i en liten kaffelucka och gör varje kopp själv. Designa egna drycker, håll gästerna nöjda och väx till ett riktigt hörnkafé med kassör.
 ```
 
 **Description**

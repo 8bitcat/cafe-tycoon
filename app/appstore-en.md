@@ -14,7 +14,7 @@ Brew coffee, run your own café
 
 **Promotional Text**
 ```
-Start in a tiny coffee hatch with a half-broken espresso machine and make every cup yourself. Design your own drinks, keep the guests happy and move to a real corner café with a cashier.
+Start in a tiny coffee hatch and make every cup yourself. Design your own drinks, keep the guests happy and grow into a real corner café with a cashier.
 ```
 
 **Description**
@@ -43,7 +43,7 @@ Made by 8bitcat.
 
 **Keywords**
 ```
-coffee,barista,espresso,latte,cooking,restaurant,simulator,management,shop,retro,8-bit,pixel,cozy,idle
+coffee,barista,espresso,latte,cooking,diner,simulator,management,shop,retro,8-bit,pixel,cozy,idle
 ```
 
 **Support URL**

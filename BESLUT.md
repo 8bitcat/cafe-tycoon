@@ -21,3 +21,4 @@
 - 2026-12-13 Köpen i ASC: sju produkter som i js/kop.js (Allt $3.99, Startpaket/Gourmetsirap/Menyplatser $1.99, kassapåsar $1.99/$3.99/$9.99), basland USA, alla länder utom Kina, granskningsbild = butiken på engelska (tools/iap-bild.mjs).
 - 2026-12-13 Repot 8bitcat/cafe-tycoon publikt med GitHub Pages (som pixel-pizza) – privacy.html och version.json behöver en öppen adress.
 - 2026-12-13 Bash-kommandon som «hängde» berodde på en överbelastad dator (många parallella sessioner) och en trasig halvinstallerad node_modules i server/; ominstallerat från noll.
+- 2026-12-13 Bygge 1 görs utan AI-ljudet (synt-reserv) för att prova kedjan till TestFlight medan ljudet står i GPU-kön (~1,5 h). Inskick sker först med bygge 2 när AI-ljudet finns (grundregel: AI-gjort ljud).
