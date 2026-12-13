@@ -50,7 +50,7 @@ kafé och anställer en kassör, och till slut har du ett rosteri och en kedja.
 | Steg | Lokal | Maskinen | Låses upp av |
 |---|---|---|---|
 | 1 | **Kaffeluckan**: en lucka i ett trapphus, flagnande färg, en naken glödlampa, två platser vid disken, montern med bara bullar | En gammal maskin med **en** bryggrupp | Start. **Solo** – ingen anställning |
-| 2 | **Hörnkaféet**: tegel, fönster, pendellampor, växter, tre platser vid disken, hela montern | Två bryggrupper, sirapshyllan låses upp | Kassa 2 000 kr + 50 nöjda gäster |
+| 2 | **Hörnkaféet**: tegel, fönster, pendellampor, växter, tre platser vid disken, hela montern | Två bryggrupper, sirapshyllan låses upp | Kassa 3 000 kr + 100 nöjda gäster |
 | 3 | **Första anställda** (i Hörnkaféet): kassören tar bakverken ur montern och serverar dem | | Båda mätarna |
 | 4 | **Rosteriet** (eget rosteri, uteservering) | | Kommer i en uppdatering |
 | 5 | **Kedjan** | | Kommer i en uppdatering |
@@ -69,11 +69,17 @@ Klassikerna finns från start: Espresso, Cappuccino, Latte, Varm choklad, Te. Eg
 designern. Smakprofilen har fem axlar – sött, beskt, krämigt, kryddigt, mysigt – och fyra gästgrupper:
 **studenter, kontorsfolk, familjer, pensionärer**. En provpanel på tre gäster säger vad de tycker.
 
+Prisförslaget i designern (`fairPrice` i taste.js) utgår från den grupp som gillar drycken mest: högst 15 % över
+dess budget, avrundat nedåt till hela femmor, och aldrig under kostnaden + 8 kr. Espresso 25:-, cappuccino 35:-,
+de fina dryckerna 40:-.
+
 Bakverken köps från bageriet i kvällsmenyn och säljs till ett fast pris.
 
 ## 5. Personalen
 Kassören (från Hörnkaféet): tar bakverken ur montern och ger dem till gästerna och gör gästerna lite mer
 tålmodiga (vänlighet). Du gör kaffet. Fler roller kommer med Rosteriet.
+Kassören anställs när kassan räcker till två veckors lön och snittet de senaste tre dagarna är minst 18 gäster
+(`HIRE_RULE`, speltest 13 dec).
 
 ## 6. Köp i appen (med 1.0)
 | Köp | Typ | Pris |
