@@ -54,6 +54,10 @@ export const STAGES = [
   { n: 2, id: 'horn', name: 'Hörnkaféet', spots: 3, groups: 2, rent: 300, menuSlots: 5, pastries: 3, patience: 6,
     cost: 3000, needHappy: 100 },
 ];
+// Menyplatser köpta för kassan (Carl 2026-12-13: «upp till 12 platser på menyn … de första två köper man för 2500 kr
+// styck»). Platserna följer med till nästa lokal. Köpet «Fler menyplatser» ger +2 inom samma tak.
+export const MENU_MAX = 12;
+export const SLOT_PRICES = [2500, 2500, 5000, 5000, 7500, 7500, 10000, 10000, 12500];
 export const LATER_STAGES = [
   { name: 'Rosteriet', text: 'Eget rosteri, uteservering och fler bord. Kommer i en uppdatering.' },
   { name: 'Kafékedjan', text: 'Fler kaféer i stan. Kommer i en uppdatering.' },

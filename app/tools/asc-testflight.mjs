@@ -36,3 +36,19 @@ for (const u of users) {
 }
 const byggen = (await asc('GET', `/v1/builds?filter[app]=${app.id}&sort=-uploadedDate&limit=3`)).data;
 for (const b of byggen) console.log(`bygge ${b.attributes.version}: ${b.attributes.processingState}, export compliance: ${b.attributes.usesNonExemptEncryption === false ? 'klar (ingen kryptering)' : String(b.attributes.usesNonExemptEncryption)}`);
+// Inbjudan (Carl 13 dec: «jag har inte fått någon inbjudan … så att jag alltid får en inbjudan»). Att stå i gruppen räcker
+// inte: Cafe Tycoon stod som INVITED och mejlet kom aldrig fram. Senaste bygget ska vara IN_BETA_TESTING, och varje testare
+// som inte är ACCEPTED/INSTALLED får inbjudan skickad igen (betaTesterInvitations). Kör efter varje nytt bygge.
+const senaste = byggen[0];
+if (senaste) {
+  const d = (await asc('GET', `/v1/builds/${senaste.id}/buildBetaDetail`)).data.attributes;
+  console.log(`bygge ${senaste.attributes.version} internt: ${d.internalBuildState}${d.internalBuildState === 'IN_BETA_TESTING' ? ' ✓' : '  ← INTE ute hos testarna än (export compliance? behandlas?)'}`);
+}
+for (const t of (await asc('GET', `/v1/betaGroups/${grupp.id}/betaTesters?limit=200`)).data) {
+  const s = t.attributes.state, vem = t.attributes.firstName || 'testare';
+  if (s === 'ACCEPTED' || s === 'INSTALLED') { console.log(`✓ ${vem}: ${s} – bygget syns i TestFlight-appen`); continue; }
+  try {
+    await asc('POST', '/v1/betaTesterInvitations', { data: { type: 'betaTesterInvitations', relationships: { app: { data: { type: 'apps', id: app.id } }, betaTester: { data: { type: 'betaTesters', id: t.id } } } } });
+    console.log(`✉ ${vem}: ${s} → inbjudan skickad igen. SÄG TILL CARL: öppna mejlet «… has invited you to test» (kolla skräpposten) och tryck View in TestFlight.`);
+  } catch (e) { console.log(`✗ ${vem}: ${s}, inbjudan gick inte att skicka: ${e.message.slice(0, 200)} – SÄG TILL CARL`); }
+}

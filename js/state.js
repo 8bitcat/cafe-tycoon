@@ -3,7 +3,7 @@
 // sparfiler kan uppgraderas i migrate().
 import { FIRST_NAMES } from './core/people.js';
 import { owns } from './kop.js';
-import { START, STAGES, HIRE_RULE, ING, INGREDIENTS, PASTRIES, PACK, PASTRY_PACK, needsOf, recipeKey } from './data.js';
+import { START, STAGES, HIRE_RULE, ING, INGREDIENTS, PASTRIES, PACK, PASTRY_PACK, MENU_MAX, SLOT_PRICES, needsOf, recipeKey } from './data.js';
 
 export const SAVE_KEY = 'cafetycoon.save';
 export const SAVE_V = 1;
@@ -30,6 +30,7 @@ export function newGame() {
     history: [],                  // en rad per spelad dag
     last: null,                   // senaste dagens resultat (visas i kvällsmenyn)
     staff: [],                    // anställda
+    extraSlots: 0,                // menyplatser köpta för kassan (följer med till nästa lokal)
     fiveStarDays: 0,              // antal 5-stjärniga dagar (första ger betygsfrågan)
     seed: (Math.random() * 0x7fffffff) | 0,
     created: Date.now(),
@@ -61,8 +62,21 @@ export function wipe() { try { localStorage.removeItem(SAVE_KEY); } catch { /* i
 
 export const stageOf = (s) => STAGES[Math.min(STAGES.length, s.stage) - 1];
 export const nextStage = (s) => STAGES[s.stage] || null;
-// köpet «Fler menyplatser» (eller «Allt») ger två platser till i varje lokal
-export const menuSlots = (s) => stageOf(s).menuSlots + (owns('menu') ? 2 : 0);
+// Lokalens platser + köpet «Fler menyplatser» (eller «Allt», +2) + platser köpta för kassan, högst MENU_MAX
+export const slotsAt = (s, st) => Math.min(MENU_MAX, st.menuSlots + (owns('menu') ? 2 : 0) + (s.extraSlots || 0));
+export const menuSlots = (s) => slotsAt(s, stageOf(s));
+// Priset på nästa menyplats, eller null när menyn redan har MENU_MAX platser
+export function nextSlotPrice(s) {
+  if (menuSlots(s) >= MENU_MAX) return null;
+  return SLOT_PRICES[Math.min(s.extraSlots || 0, SLOT_PRICES.length - 1)];
+}
+export function buyMenuSlot(s) {
+  const p = nextSlotPrice(s);
+  if (p == null || s.cash < p) return false;
+  s.cash -= p;
+  s.extraSlots = (s.extraSlots || 0) + 1;
+  return true;
+}
 
 // ---------- grossisten och bageriet ----------
 const PAST = Object.fromEntries(PASTRIES.map((p) => [p.id, p]));
